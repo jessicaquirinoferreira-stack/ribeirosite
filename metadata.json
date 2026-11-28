@@ -1,0 +1,6 @@
+{
+  "name": "Celio Ribeiro | Corretor de Imóveis oficial",
+  "description": "Plataforma imobiliária oficial de Celio Ribeiro. Imóveis selecionados, atendimento consultivo, tour virtual 3D e tecnologia inteligente.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
