@@ -65,7 +65,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.brokerName}
+              value={configDraft.brokerName ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, brokerName: e.target.value })}
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
@@ -76,7 +76,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.commercialTitle}
+              value={configDraft.commercialTitle ?? ''}
               onChange={(e) =>
                 setConfigDraft({ ...configDraft, commercialTitle: e.target.value })
               }
@@ -89,7 +89,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.creci}
+              value={configDraft.creci ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, creci: e.target.value })}
               placeholder="Ex: 00000-F"
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -104,7 +104,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.whatsapp}
+              value={configDraft.whatsapp ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, whatsapp: e.target.value })}
               placeholder="5511999999999"
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -114,7 +114,7 @@ export function AdminSettingsTab({
             <label className="block text-xs text-[var(--text-secondary)] mb-1">Telefone</label>
             <input
               type="text"
-              value={configDraft.phone}
+              value={configDraft.phone ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, phone: e.target.value })}
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
@@ -125,7 +125,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="email"
-              value={configDraft.email}
+              value={configDraft.email ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, email: e.target.value })}
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
@@ -136,7 +136,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.city}
+              value={configDraft.city ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, city: e.target.value })}
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
@@ -150,7 +150,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.address}
+              value={configDraft.address ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, address: e.target.value })}
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
@@ -173,7 +173,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.instagramUrl}
+              value={configDraft.instagramUrl ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, instagramUrl: e.target.value })}
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
@@ -186,7 +186,7 @@ export function AdminSettingsTab({
           </label>
           <textarea
             rows={3}
-            value={configDraft.bio}
+            value={configDraft.bio ?? ''}
             onChange={(e) => setConfigDraft({ ...configDraft, bio: e.target.value })}
             className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
           />
@@ -206,7 +206,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.heroHeadline}
+              value={configDraft.heroHeadline ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, heroHeadline: e.target.value })}
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
@@ -217,7 +217,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.heroSubheadline}
+              value={configDraft.heroSubheadline ?? ''}
               onChange={(e) =>
                 setConfigDraft({ ...configDraft, heroSubheadline: e.target.value })
               }
@@ -232,7 +232,7 @@ export function AdminSettingsTab({
               Tipo de Mídia do Banner
             </label>
             <select
-              value={configDraft.heroMediaType}
+              value={configDraft.heroMediaType || 'image'}
               onChange={(e) =>
                 setConfigDraft({
                   ...configDraft,
@@ -251,7 +251,7 @@ export function AdminSettingsTab({
             </label>
             <input
               type="text"
-              value={configDraft.heroMediaUrl}
+              value={configDraft.heroMediaUrl ?? ''}
               onChange={(e) => setConfigDraft({ ...configDraft, heroMediaUrl: e.target.value })}
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />

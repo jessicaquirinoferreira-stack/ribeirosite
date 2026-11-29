@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Building2,
+  CheckCircle2,
   Database,
   Download,
   ExternalLink,
+  HardDrive,
+  KeyRound,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -11,6 +14,7 @@ import {
   MessageSquare,
   Moon,
   Quote,
+  RefreshCw,
   Settings,
   Sparkles,
   Sun,
@@ -27,6 +31,8 @@ import { AdminOverviewTab } from '../components/admin/AdminOverviewTab';
 import { AdminPropertiesTab } from '../components/admin/AdminPropertiesTab';
 import { AdminLeadsTab } from '../components/admin/AdminLeadsTab';
 import { AdminSettingsTab } from '../components/admin/AdminSettingsTab';
+import { AdminBackupTab } from '../components/admin/AdminBackupTab';
+import { AdminSecurityTab } from '../components/admin/AdminSecurityTab';
 
 type AdminTab =
   | 'dashboard'
@@ -36,6 +42,8 @@ type AdminTab =
   | 'leads'
   | 'testimonials'
   | 'settings'
+  | 'backup'
+  | 'security'
   | 'tenants';
 
 function slugify(str: string): string {
@@ -57,6 +65,8 @@ const TAB_LABELS: Record<AdminTab, string> = {
   leads: 'CRM & Leads',
   testimonials: 'Depoimentos',
   settings: 'Identidade, Hero & Temas',
+  backup: 'Backup & Migração',
+  security: 'Segurança & Senha',
   tenants: 'Multi-Tenant & Cloud',
 };
 
@@ -90,6 +100,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     updateLeadStatus,
     deleteLead,
     createNewTenantWorkspace,
+    exportFullBackup,
   } = useTenant();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
@@ -100,7 +111,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
 
   // Settings local draft
   const [configDraft, setConfigDraft] = useState(config);
-  const [regionsInput, setRegionsInput] = useState(config.regions.join(', '));
+  const [regionsInput, setRegionsInput] = useState((config.regions || []).join(', '));
   const [newTenantSlug, setNewTenantSlug] = useState('');
   const [newTenantBroker, setNewTenantBroker] = useState('');
 
@@ -128,10 +139,41 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
   const [testContext, setTestContext] = useState('');
   const [testQuote, setTestQuote] = useState('');
 
-  React.useEffect(() => {
+  const [deploymentHealth, setDeploymentHealth] = useState<{
+    ok: boolean;
+    blobConfigured: boolean;
+    geminiConfigured: boolean;
+    envPasscodeConfigured: boolean;
+    sessionSecretConfigured: boolean;
+    isVercel: boolean;
+  } | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+
+  const refreshDeploymentHealth = React.useCallback(async () => {
+    setCheckingHealth(true);
+    try {
+      const resp = await fetch('/api/health');
+      if (resp.ok) {
+        const data = await resp.json();
+        setDeploymentHealth(data);
+      }
+    } catch {
+      // ignore transient check failure
+    } finally {
+      setCheckingHealth(false);
+    }
+  }, []);
+
+  useEffect(() => {
     setConfigDraft(config);
-    setRegionsInput(config.regions.join(', '));
+    setRegionsInput((config.regions || []).join(', '));
   }, [config]);
+
+  useEffect(() => {
+    if (isAdminAuthenticated && activeTab === 'tenants') {
+      refreshDeploymentHealth();
+    }
+  }, [isAdminAuthenticated, activeTab, refreshDeploymentHealth]);
 
   if (!isAdminAuthenticated) {
     return (
@@ -147,15 +189,53 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     window.setTimeout(() => setSaveToast(''), 3500);
   };
 
-  const handleFileUpload = async (file: File, onDone: (url: string) => void) => {
-    setUploadingImage(true);
-    try {
-      const reader = new FileReader();
-      const base64 = await new Promise<string>((resolve, reject) => {
+  const prepareUploadDataUrl = async (
+    file: File
+  ): Promise<{ base64: string; contentType: string }> => {
+    const readRaw = () =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
         reader.onerror = reject;
         reader.readAsDataURL(file);
       });
+
+    // Videos or compact images under 2.4MB upload directly without re-encoding
+    if (!file.type.startsWith('image/') || file.size <= 2.4 * 1024 * 1024) {
+      return { base64: await readRaw(), contentType: file.type };
+    }
+
+    // Optimize high-resolution photos so JSON payload stays below Vercel Serverless 4.5MB limit
+    try {
+      const rawUrl = await readRaw();
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = reject;
+        image.src = rawUrl;
+      });
+      const maxEdge = 2200;
+      const scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { base64: rawUrl, contentType: file.type };
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const outType = file.type === 'image/png' ? 'image/webp' : file.type;
+      return {
+        base64: canvas.toDataURL(outType, 0.88),
+        contentType: outType,
+      };
+    } catch {
+      return { base64: await readRaw(), contentType: file.type };
+    }
+  };
+
+  const handleFileUpload = async (file: File, onDone: (url: string) => void) => {
+    setUploadingImage(true);
+    try {
+      const prepared = await prepareUploadDataUrl(file);
       const resp = await fetch('/api/blob/upload', {
         method: 'POST',
         headers: {
@@ -164,12 +244,15 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
         },
         body: JSON.stringify({
           filename: file.name.replace(/\.[^.]+$/, ''),
-          contentType: file.type,
-          base64Data: base64,
+          contentType: prepared.contentType,
+          base64Data: prepared.base64,
           tenantId,
         }),
       });
-      const data = await resp.json();
+      if (resp.status === 413) {
+        throw new Error('Arquivo excede o limite de 4.5MB por requisição na hospedagem.');
+      }
+      const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || 'Falha no upload.');
       onDone(data.url);
       notify('Mídia enviada com segurança.');
@@ -178,29 +261,6 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     } finally {
       setUploadingImage(false);
     }
-  };
-
-  const handleExportTenantJson = () => {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      tenantId,
-      config,
-      properties,
-      developments,
-      landingPages,
-      testimonials,
-      leads,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `backup-${tenantId}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify('Backup JSON completo exportado.');
   };
 
   const navGroups: {
@@ -244,6 +304,21 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
           id: 'settings',
           label: 'Identidade & Temas',
           icon: <Settings className="w-4 h-4" />,
+        },
+      ],
+    },
+    {
+      group: 'Sistema, Segurança & Backup',
+      items: [
+        {
+          id: 'backup',
+          label: 'Backup & Migração',
+          icon: <HardDrive className="w-4 h-4" />,
+        },
+        {
+          id: 'security',
+          label: 'Segurança & Senha',
+          icon: <KeyRound className="w-4 h-4" />,
         },
         {
           id: 'tenants',
@@ -867,6 +942,10 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
             />
           )}
 
+          {activeTab === 'backup' && <AdminBackupTab onNotify={notify} />}
+
+          {activeTab === 'security' && <AdminSecurityTab onNotify={notify} />}
+
           {activeTab === 'tenants' && (
             <div className="space-y-6">
               <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-8 space-y-5">
@@ -880,14 +959,28 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleExportTenantJson}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[var(--border-hairline)] hover:border-[var(--accent-color)] whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Exportar Backup JSON
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => selectTab('backup')}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] whitespace-nowrap"
+                    >
+                      <HardDrive className="w-3.5 h-3.5" />
+                      Central de Backup & Importação
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await exportFullBackup('all').catch((e) =>
+                          notify(e instanceof Error ? e.message : 'Erro ao exportar.')
+                        );
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[var(--border-hairline)] hover:border-[var(--accent-color)] whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Exportar Backup JSON
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
@@ -955,6 +1048,101 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                     Provisionar Novo Tenant
                   </button>
                 </div>
+              </div>
+
+              {/* Diagnóstico Vercel & Produção */}
+              <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-8 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-2xl font-medium">
+                      Diagnóstico de Produção & Vercel
+                    </h3>
+                    <p className="text-xs text-[var(--text-secondary)] mt-1">
+                      Verifique em tempo real se armazenamento, IA, sessão segura e Firestore estão prontos no domínio atual ({typeof window !== 'undefined' ? window.location.hostname : ''}).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={refreshDeploymentHealth}
+                    disabled={checkingHealth}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[var(--border-hairline)] hover:border-[var(--accent-color)] whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
+                    Verificar Serviços
+                  </button>
+                </div>
+
+                {deploymentHealth && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+                    <div className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-1.5">
+                      <p className="font-semibold flex items-center gap-1.5">
+                        <CheckCircle2
+                          className={`w-4 h-4 ${
+                            deploymentHealth.blobConfigured ? 'text-emerald-600' : 'text-amber-600'
+                          }`}
+                        />
+                        Vercel Blob (Mídia)
+                      </p>
+                      <p className="text-[var(--text-secondary)]">
+                        {deploymentHealth.blobConfigured
+                          ? 'Conectado e persistente em CDN.'
+                          : 'Pendente: conecte Storage > Blob na Vercel.'}
+                      </p>
+                    </div>
+
+                    <div className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-1.5">
+                      <p className="font-semibold flex items-center gap-1.5">
+                        <CheckCircle2
+                          className={`w-4 h-4 ${
+                            deploymentHealth.geminiConfigured ? 'text-emerald-600' : 'text-amber-600'
+                          }`}
+                        />
+                        Estúdio de IA & Camila
+                      </p>
+                      <p className="text-[var(--text-secondary)]">
+                        {deploymentHealth.geminiConfigured
+                          ? 'Chave de IA ativa no servidor.'
+                          : 'Adicione GEMINI_API_KEY nas variáveis da Vercel.'}
+                      </p>
+                    </div>
+
+                    <div className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-1.5">
+                      <p className="font-semibold flex items-center gap-1.5">
+                        <CheckCircle2
+                          className={`w-4 h-4 ${
+                            deploymentHealth.sessionSecretConfigured || deploymentHealth.envPasscodeConfigured
+                              ? 'text-emerald-600'
+                              : 'text-amber-600'
+                          }`}
+                        />
+                        Sessão & Senha Admin
+                      </p>
+                      <p className="text-[var(--text-secondary)]">
+                        {deploymentHealth.envPasscodeConfigured
+                          ? 'ADMIN_PASSCODE ativo em produção.'
+                          : deploymentHealth.sessionSecretConfigured
+                          ? 'SESSION_SECRET configurada para serverless.'
+                          : 'Recomendado definir ADMIN_PASSCODE e SESSION_SECRET na Vercel.'}
+                      </p>
+                    </div>
+
+                    <div className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 space-y-1.5">
+                      <p className="font-semibold flex items-center gap-1.5">
+                        <CheckCircle2
+                          className={`w-4 h-4 ${
+                            firebaseSyncActive ? 'text-emerald-600' : 'text-[var(--accent-color)]'
+                          }`}
+                        />
+                        Firebase Cloud Sync
+                      </p>
+                      <p className="text-[var(--text-secondary)]">
+                        {firebaseSyncActive
+                          ? 'Firestore sincronizado em tempo real.'
+                          : 'Para login Google na Vercel, autorize seu domínio .vercel.app no Firebase Authentication.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

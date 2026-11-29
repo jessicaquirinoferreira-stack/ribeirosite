@@ -54,12 +54,12 @@ export function AdminLeadsTab({
     const rows = filtered
       .map((l) =>
         [
-          `"${l.name.replace(/"/g, '""')}"`,
-          `"${l.phone}"`,
-          `"${l.email}"`,
+          `"${(l.name || '').replace(/"/g, '""')}"`,
+          `"${l.phone || ''}"`,
+          `"${l.email || ''}"`,
           `"${(l.propertyTitle || '').replace(/"/g, '""')}"`,
-          `"${l.status}"`,
-          `"${l.source}"`,
+          `"${l.status || ''}"`,
+          `"${l.source || ''}"`,
           `"${l.createdAt || ''}"`,
         ].join(',')
       )

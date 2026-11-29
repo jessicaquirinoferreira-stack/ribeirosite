@@ -30,6 +30,7 @@ import {
   signInWithPopup,
   signOut,
   testFirestoreConnection,
+  updatePassword,
 } from '../lib/firebase';
 import {
   DEFAULT_TENANT_ID,
@@ -49,6 +50,61 @@ import type {
   TenantSiteConfig,
   Testimonial,
 } from '../types/domain';
+
+function normalizeConfig(
+  raw: Partial<TenantSiteConfig> | undefined | null,
+  fallbackTenantId = DEFAULT_TENANT_ID
+): TenantSiteConfig {
+  const src = raw || {};
+  return {
+    ...INITIAL_TENANT_CONFIG,
+    ...src,
+    tenantId: src.tenantId || fallbackTenantId,
+    ownerUid: src.ownerUid || INITIAL_TENANT_CONFIG.ownerUid,
+    brokerName: src.brokerName ?? INITIAL_TENANT_CONFIG.brokerName,
+    commercialTitle: src.commercialTitle ?? INITIAL_TENANT_CONFIG.commercialTitle,
+    tagline: src.tagline ?? INITIAL_TENANT_CONFIG.tagline,
+    instagramHandle: src.instagramHandle ?? INITIAL_TENANT_CONFIG.instagramHandle,
+    instagramUrl: src.instagramUrl ?? INITIAL_TENANT_CONFIG.instagramUrl,
+    creci: src.creci ?? '',
+    phone: src.phone ?? '',
+    whatsapp: src.whatsapp ?? '',
+    email: src.email ?? '',
+    city: src.city ?? '',
+    address: src.address ?? '',
+    regions: Array.isArray(src.regions) ? src.regions : [],
+    bio: src.bio ?? INITIAL_TENANT_CONFIG.bio,
+    brokerPhotoUrl: src.brokerPhotoUrl ?? '',
+    logoUrl: src.logoUrl ?? '',
+    heroHeadline: src.heroHeadline ?? INITIAL_TENANT_CONFIG.heroHeadline,
+    heroSubheadline: src.heroSubheadline ?? INITIAL_TENANT_CONFIG.heroSubheadline,
+    heroMediaUrl: src.heroMediaUrl || INITIAL_TENANT_CONFIG.heroMediaUrl,
+    heroMediaType: src.heroMediaType === 'video' ? 'video' : 'image',
+    themePreset: src.themePreset || INITIAL_TENANT_CONFIG.themePreset,
+    accentColor: src.accentColor ?? '',
+    darkModeDefault: Boolean(src.darkModeDefault),
+    ga4MeasurementId: src.ga4MeasurementId ?? '',
+    gtmContainerId: src.gtmContainerId ?? '',
+    differentials: Array.isArray(src.differentials)
+      ? src.differentials
+      : INITIAL_TENANT_CONFIG.differentials,
+  };
+}
+
+export interface BackupImportResult {
+  ok: boolean;
+  activeTenantId: string;
+  restoredTenants: string[];
+  mediaRestoredCount: number;
+  firestoreSynced: boolean;
+  counts: {
+    properties: number;
+    developments: number;
+    landingPages: number;
+    testimonials: number;
+    leads: number;
+  };
+}
 
 interface TenantContextValue {
   tenantId: string;
@@ -73,7 +129,19 @@ interface TenantContextValue {
   isAdminAuthenticated: boolean;
   authMode: 'firebase' | 'server-session' | null;
   firebaseSyncActive: boolean;
-  loginWithEmailPassword: (email: string, password: string) => Promise<{ ok: boolean; error?: string; notice?: string }>;
+  loginWithEmailPassword: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; notice?: string; code?: string }>;
+  setupInitialAdmin: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  changeAdminPassword: (payload: {
+    currentPassword?: string;
+    newEmail?: string;
+    newPassword: string;
+  }) => Promise<{ ok: boolean; error?: string; email?: string }>;
   loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
   requestPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   logout: () => Promise<void>;
@@ -100,6 +168,11 @@ interface TenantContextValue {
   updateLeadStatus: (id: string, status: LeadStatus) => Promise<void>;
   deleteLead: (id: string) => Promise<void>;
   createNewTenantWorkspace: (newTenantId: string, brokerName: string) => Promise<void>;
+  exportFullBackup: (scope?: 'all' | 'tenant') => Promise<{
+    tenantsCount: number;
+    mediaCount: number;
+  }>;
+  importFullBackup: (backupPayload: unknown) => Promise<BackupImportResult>;
 }
 
 const TenantContext = createContext<TenantContextValue | null>(null);
@@ -148,22 +221,23 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     }
   }, [config.ga4MeasurementId]);
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state (only bridges verified Firebase accounts)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
-      if (user && user.email) {
+      if (user && user.email && user.emailVerified) {
         setAdminEmail(user.email);
         setAuthMode('firebase');
         try {
+          const idToken = await user.getIdToken();
           const resp = await fetch('/api/auth/firebase-bridge', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ uid: user.uid, email: user.email, tenantId }),
+            body: JSON.stringify({ idToken, tenantId }),
           });
           if (resp.ok) {
             const data = await resp.json();
-            setAdminToken(data.token);
+            if (data?.token) setAdminToken(data.token);
           }
         } catch {
           // ignore bridge error when offline
@@ -187,7 +261,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
           if (resp.ok) {
             const data = await resp.json();
             if (active && data.exists) {
-              if (data.config?.tenantId) setConfig(data.config);
+              if (data.config?.tenantId) setConfig(normalizeConfig(data.config, tenantId));
               if (Array.isArray(data.properties)) setProperties(data.properties);
               if (Array.isArray(data.developments)) setDevelopments(data.developments);
               if (Array.isArray(data.landingPages)) setLandingPages(data.landingPages);
@@ -202,7 +276,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
         if (pubResp.ok) {
           const pubData = await pubResp.json();
           if (active && pubData.exists) {
-            if (pubData.config?.tenantId) setConfig(pubData.config);
+            if (pubData.config?.tenantId) setConfig(normalizeConfig(pubData.config, tenantId));
             if (Array.isArray(pubData.properties)) setProperties(pubData.properties);
             if (Array.isArray(pubData.developments)) setDevelopments(pubData.developments);
             if (Array.isArray(pubData.landingPages)) setLandingPages(pubData.landingPages);
@@ -242,7 +316,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as TenantSiteConfig;
-          setConfig((prev) => ({ ...prev, ...data }));
+          setConfig((prev) => normalizeConfig({ ...prev, ...data }, tenantId));
           setIsDark(Boolean(data.darkModeDefault));
         }
       },
@@ -354,7 +428,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       }>
     ) => {
       if (!token) return;
-      await fetch(`/api/tenant/${encodeURIComponent(tenantId)}/admin-bundle`, {
+      const resp = await fetch(`/api/tenant/${encodeURIComponent(tenantId)}/admin-bundle`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -369,6 +443,13 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
           leads: override.leads ?? leads,
         }),
       });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        if (resp.status === 401) {
+          throw new Error(err.error || 'Sessão expirada. Faça login novamente no painel.');
+        }
+        throw new Error(err.error || 'Não foi possível salvar os dados no servidor.');
+      }
     },
     [tenantId, config, properties, developments, landingPages, testimonials, leads]
   );
@@ -395,107 +476,254 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     [tenantId, config]
   );
 
+  const fetchWithTimeout = useCallback(
+    async (input: RequestInfo | URL, init?: RequestInit, timeoutMs = 8500) => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(input, {
+          ...init,
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timer);
+      }
+    },
+    []
+  );
+
   const loginWithEmailPassword = useCallback(
     async (email: string, password: string) => {
       const cleanEmail = email.trim().toLowerCase();
-      // 1. Try real Firebase Email/Password auth
       try {
-        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-        const resp = await fetch('/api/auth/firebase-bridge', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ uid: cred.user.uid, email: cleanEmail, tenantId }),
-        });
-        const bridge = resp.ok ? await resp.json() : null;
-        if (bridge?.token) setAdminToken(bridge.token);
-        setAdminEmail(cleanEmail);
-        setAuthMode('firebase');
-        if (cred.user.emailVerified) {
-          await ensureFirestoreTenantSeeded(cred.user.uid);
-        }
-        return { ok: true };
-      } catch (fbErr: unknown) {
-        const code = (fbErr as { code?: string })?.code || '';
-
-        // Auto-provision first admin in Firebase if Email/Password is enabled and user doesn't exist yet
-        if (code === 'auth/user-not-found') {
-          try {
-            const created = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-            const resp = await fetch('/api/auth/firebase-bridge', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ uid: created.user.uid, email: cleanEmail, tenantId }),
-            });
-            const bridge = resp.ok ? await resp.json() : null;
-            if (bridge?.token) setAdminToken(bridge.token);
-            setAdminEmail(cleanEmail);
-            setAuthMode('firebase');
-            return {
-              ok: true,
-              notice:
-                'Conta criada no Firebase Authentication. Verifique o e-mail no Console do Firebase para gravação direta em nuvem.',
-            };
-          } catch {
-            // fall through to server verification
-          }
-        }
-
-        // 2. Fallback to secure scrypt server-verified admin session (handles dev/demo login seamlessly even if Firebase Email/Password provider isn't toggled on yet)
-        try {
-          const resp = await fetch('/api/auth/admin-login', {
+        const resp = await fetchWithTimeout(
+          '/api/auth/admin-login',
+          {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email: cleanEmail, password, tenantId }),
-          });
-          if (resp.ok) {
-            const data = await resp.json();
-            setAdminToken(data.token);
-            setAdminEmail(data.session.email);
-            setAuthMode('server-session');
-            return {
-              ok: true,
-              notice:
-                code === 'auth/operation-not-allowed'
-                  ? 'Sessão administrativa iniciada. Para habilitar login por e-mail/senha também no Firebase Console, ative o provedor E-mail/Senha em Authentication > Sign-in method.'
-                  : undefined,
-            };
-          }
-          const errBody = await resp.json().catch(() => ({}));
+          },
+          8500
+        );
+
+        const contentType = resp.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
           return {
             ok: false,
-            error: errBody.error || 'E-mail ou senha inválidos.',
+            error:
+              'A API de autenticação não respondeu em JSON. Verifique se a rota /api está ativa nesta hospedagem.',
           };
-        } catch {
-          return { ok: false, error: 'Erro ao conectar com o servidor de autenticação.' };
         }
+
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data?.token) {
+          setAdminToken(data.token);
+          setAdminEmail(data.session?.email || cleanEmail);
+          setAuthMode('server-session');
+          return { ok: true };
+        }
+
+        // If first-run admin setup is required in production, bubble clear instruction immediately
+        if (data?.code === 'SETUP_REQUIRED') {
+          return {
+            ok: false,
+            code: 'SETUP_REQUIRED',
+            error:
+              data.error ||
+              'Primeiro acesso: confirme a senha abaixo para configurar seu acesso administrativo.',
+          };
+        }
+
+        // Fast optional fallback for Firebase Email/Password users
+        if (resp.status === 401 && data?.code === 'INVALID_CREDENTIALS') {
+          try {
+            const cred = await Promise.race([
+              signInWithEmailAndPassword(auth, cleanEmail, password),
+              new Promise<never>((_, reject) =>
+                window.setTimeout(() => reject(new Error('auth/timeout')), 3000)
+              ),
+            ]);
+            const idToken = await cred.user.getIdToken();
+            const bridgeResp = await fetchWithTimeout(
+              '/api/auth/firebase-bridge',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ idToken, tenantId }),
+              },
+              5000
+            );
+            const bridge = bridgeResp.ok ? await bridgeResp.json() : null;
+            if (bridge?.token) {
+              setAdminToken(bridge.token);
+              setAdminEmail(cleanEmail);
+              setAuthMode('firebase');
+              if (cred.user.emailVerified) {
+                ensureFirestoreTenantSeeded(cred.user.uid).catch(() => {});
+              }
+              return { ok: true };
+            }
+            if (cred.user.emailVerified) {
+              setAdminEmail(cleanEmail);
+              setAuthMode('firebase');
+              ensureFirestoreTenantSeeded(cred.user.uid).catch(() => {});
+              return { ok: true };
+            }
+          } catch {
+            // Firebase Email/Password disabled or non-matching; keep server error message
+          }
+        }
+
+        return {
+          ok: false,
+          code: data?.code,
+          error: data?.error || 'E-mail ou senha inválidos.',
+        };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return {
+            ok: false,
+            error: 'O servidor demorou para responder. Tente novamente em instantes.',
+          };
+        }
+        return { ok: false, error: 'Erro ao conectar com o servidor de autenticação.' };
       }
     },
-    [tenantId, ensureFirestoreTenantSeeded]
+    [tenantId, ensureFirestoreTenantSeeded, fetchWithTimeout]
+  );
+
+  const setupInitialAdmin = useCallback(
+    async (email: string, password: string) => {
+      try {
+        const resp = await fetchWithTimeout(
+          '/api/auth/setup-admin',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email.trim().toLowerCase(), password, tenantId }),
+          },
+          8500
+        );
+        const contentType = resp.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          return {
+            ok: false,
+            error: 'A rota de configuração administrativa não respondeu corretamente.',
+          };
+        }
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data?.token) {
+          return {
+            ok: false,
+            error: data?.error || 'Não foi possível salvar a conta administrativa.',
+          };
+        }
+        setAdminToken(data.token);
+        setAdminEmail(data.session?.email || email.trim().toLowerCase());
+        setAuthMode('server-session');
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return { ok: false, error: 'Tempo limite excedido ao salvar administrador.' };
+        }
+        return { ok: false, error: 'Falha ao conectar com o servidor.' };
+      }
+    },
+    [tenantId, fetchWithTimeout]
+  );
+
+  const changeAdminPassword = useCallback(
+    async (payload: { currentPassword?: string; newEmail?: string; newPassword: string }) => {
+      if (!adminToken) {
+        return { ok: false, error: 'Sessão administrativa não encontrada. Entre novamente.' };
+      }
+      try {
+        const resp = await fetchWithTimeout(
+          '/api/auth/change-password',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify(payload),
+          },
+          8500
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data?.token) {
+          return {
+            ok: false,
+            error: data?.error || 'Não foi possível alterar a senha administrativa.',
+          };
+        }
+        setAdminToken(data.token);
+        setAdminEmail(data.email || payload.newEmail || adminEmail);
+        setAuthMode('server-session');
+
+        // Best-effort sync with Firebase password user if signed in via Email/Password provider
+        if (
+          auth.currentUser &&
+          auth.currentUser.providerData.some((p) => p.providerId === 'password')
+        ) {
+          try {
+            await updatePassword(auth.currentUser, payload.newPassword);
+          } catch {
+            // Ignore if Firebase requires recent re-auth; server scrypt login already updated
+          }
+        }
+
+        return { ok: true, email: data.email };
+      } catch {
+        return { ok: false, error: 'Erro de comunicação ao atualizar a senha.' };
+      }
+    },
+    [adminToken, adminEmail]
   );
 
   const loginWithGoogle = useCallback(async () => {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       const email = cred.user.email || '';
+      const idToken = await cred.user.getIdToken();
       const resp = await fetch('/api/auth/firebase-bridge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uid: cred.user.uid, email, tenantId }),
+        body: JSON.stringify({ idToken, tenantId }),
       });
       if (resp.ok) {
         const data = await resp.json();
-        setAdminToken(data.token);
+        if (data?.token) setAdminToken(data.token);
       }
       setAdminEmail(email);
       setAuthMode('firebase');
       if (cred.user.emailVerified) {
-        await ensureFirestoreTenantSeeded(cred.user.uid);
+        ensureFirestoreTenantSeeded(cred.user.uid).catch(() => {});
       }
       return { ok: true };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('auth/unauthorized-domain')) {
+        return {
+          ok: false,
+          error: `Domínio (${window.location.hostname}) não autorizado no Firebase Authentication. Adicione-o em Firebase Console > Authentication > Settings > Authorized domains ou entre com e-mail e senha.`,
+        };
+      }
+      if (msg.includes('auth/popup-blocked')) {
+        return {
+          ok: false,
+          error: 'O navegador bloqueou a janela do Google. Permita pop-ups ou entre com e-mail e senha.',
+        };
+      }
+      if (msg.includes('auth/popup-closed-by-user')) {
+        return {
+          ok: false,
+          error: 'Login com Google cancelado antes da conclusão.',
+        };
+      }
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Não foi possível autenticar com Google.',
+        error: msg || 'Não foi possível autenticar com Google.',
       };
     }
   }, [tenantId, ensureFirestoreTenantSeeded]);
@@ -941,6 +1169,161 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     [firebaseUser, adminToken]
   );
 
+  const exportFullBackup = useCallback(
+    async (scope: 'all' | 'tenant' = 'all') => {
+      if (!adminToken) {
+        throw new Error('Autenticação administrativa necessária para exportar backup.');
+      }
+      const resp = await fetch('/api/backup/export', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          activeTenantId: tenantId,
+          scope,
+          clientBundle: {
+            config,
+            properties,
+            developments,
+            landingPages,
+            testimonials,
+            leads,
+          },
+        }),
+      });
+      const pkg = await resp.json();
+      if (!resp.ok) {
+        throw new Error(pkg.error || 'Falha ao exportar backup do site.');
+      }
+      const blob = new Blob([JSON.stringify(pkg, null, 2)], {
+        type: 'application/json;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.download =
+        scope === 'tenant'
+          ? `backup-${tenantId}-${dateStr}.json`
+          : `backup-geral-site-${dateStr}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      return {
+        tenantsCount: Object.keys(pkg.tenants || {}).length,
+        mediaCount: Array.isArray(pkg.mediaAssets) ? pkg.mediaAssets.length : 0,
+      };
+    },
+    [adminToken, tenantId, config, properties, developments, landingPages, testimonials, leads]
+  );
+
+  const importFullBackup = useCallback(
+    async (backupPayload: unknown): Promise<BackupImportResult> => {
+      if (!adminToken) {
+        throw new Error('Autenticação administrativa necessária para restaurar backup.');
+      }
+      const resp = await fetch('/api/backup/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ backup: backupPayload }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || 'Falha ao importar backup.');
+      }
+
+      const nextTid = String(data.activeTenantId || tenantId);
+      const b = data.restoredBundle || {};
+      const nextConfig = normalizeConfig(b.config, nextTid);
+      const nextProperties: Property[] = Array.isArray(b.properties) ? b.properties : [];
+      const nextDevelopments: Development[] = Array.isArray(b.developments) ? b.developments : [];
+      const nextLandingPages: LandingPage[] = Array.isArray(b.landingPages) ? b.landingPages : [];
+      const nextTestimonials: Testimonial[] = Array.isArray(b.testimonials) ? b.testimonials : [];
+      const nextLeads: Lead[] = Array.isArray(b.leads) ? b.leads : [];
+
+      setTenantId(nextTid);
+      setConfig(nextConfig);
+      setProperties(nextProperties);
+      setDevelopments(nextDevelopments);
+      setLandingPages(nextLandingPages);
+      setTestimonials(nextTestimonials);
+      setLeads(nextLeads);
+
+      let firestoreSynced = false;
+      if (firebaseSyncActive && firebaseUser) {
+        try {
+          await setDoc(doc(db, 'tenants', nextTid), {
+            ...nextConfig,
+            tenantId: nextTid,
+            ownerUid: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          for (const p of nextProperties) {
+            await setDoc(doc(db, 'tenants', nextTid, 'properties', p.id), {
+              ...p,
+              tenantId: nextTid,
+              ownerUid: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          for (const d of nextDevelopments) {
+            await setDoc(doc(db, 'tenants', nextTid, 'developments', d.id), {
+              ...d,
+              tenantId: nextTid,
+              ownerUid: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          for (const lp of nextLandingPages) {
+            await setDoc(doc(db, 'tenants', nextTid, 'landingPages', lp.id), {
+              ...lp,
+              tenantId: nextTid,
+              ownerUid: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          for (const t of nextTestimonials) {
+            await setDoc(doc(db, 'tenants', nextTid, 'testimonials', t.id), {
+              ...t,
+              tenantId: nextTid,
+              ownerUid: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          firestoreSynced = true;
+        } catch (err) {
+          console.warn('Firestore sync partial after import:', err);
+        }
+      }
+
+      return {
+        ok: true,
+        activeTenantId: nextTid,
+        restoredTenants: Array.isArray(data.restoredTenants) ? data.restoredTenants : [nextTid],
+        mediaRestoredCount: Number(data.mediaRestoredCount || 0),
+        firestoreSynced,
+        counts: {
+          properties: nextProperties.length,
+          developments: nextDevelopments.length,
+          landingPages: nextLandingPages.length,
+          testimonials: nextTestimonials.length,
+          leads: nextLeads.length,
+        },
+      };
+    },
+    [adminToken, tenantId, firebaseSyncActive, firebaseUser]
+  );
+
   const value = useMemo<TenantContextValue>(
     () => ({
       tenantId,
@@ -965,6 +1348,8 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       authMode,
       firebaseSyncActive,
       loginWithEmailPassword,
+      setupInitialAdmin,
+      changeAdminPassword,
       loginWithGoogle,
       requestPasswordReset,
       logout,
@@ -981,6 +1366,8 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       updateLeadStatus,
       deleteLead,
       createNewTenantWorkspace,
+      exportFullBackup,
+      importFullBackup,
     }),
     [
       tenantId,
@@ -999,6 +1386,8 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       authMode,
       firebaseSyncActive,
       loginWithEmailPassword,
+      setupInitialAdmin,
+      changeAdminPassword,
       loginWithGoogle,
       requestPasswordReset,
       logout,
@@ -1015,6 +1404,8 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       updateLeadStatus,
       deleteLead,
       createNewTenantWorkspace,
+      exportFullBackup,
+      importFullBackup,
     ]
   );
 

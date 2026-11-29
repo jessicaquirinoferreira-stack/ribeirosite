@@ -125,15 +125,15 @@ export function AdminPropertiesTab({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing || !editing.title.trim()) return;
-    const cleanGallery = editing.gallery.filter(Boolean);
+    const cleanGallery = (editing.gallery || []).filter(Boolean);
     const cover =
-      editing.coverImage.trim() ||
+      (editing.coverImage || '').trim() ||
       cleanGallery[0] ||
       '/src/assets/images/hero_luxury_villa_1795883437882.jpg';
 
     await onSaveProperty({
       ...editing,
-      slug: editing.slug.trim() || slugify(editing.title),
+      slug: (editing.slug || '').trim() || slugify(editing.title),
       coverImage: cover,
       gallery: cleanGallery.includes(cover) ? cleanGallery : [cover, ...cleanGallery],
       isDemoTemplate: false,
@@ -144,7 +144,7 @@ export function AdminPropertiesTab({
 
   const moveGalleryItem = (index: number, dir: -1 | 1) => {
     if (!editing) return;
-    const next = [...editing.gallery];
+    const next = [...(editing.gallery || [])];
     const target = index + dir;
     if (target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target], next[index]];
@@ -153,7 +153,7 @@ export function AdminPropertiesTab({
 
   const removeGalleryItem = (url: string) => {
     if (!editing) return;
-    const next = editing.gallery.filter((g) => g !== url);
+    const next = (editing.gallery || []).filter((g) => g !== url);
     setEditing({
       ...editing,
       gallery: next,
@@ -414,7 +414,7 @@ export function AdminPropertiesTab({
               <div>
                 <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
                   <ImageIcon className="w-4 h-4 text-[var(--accent-color)]" />
-                  Gerenciador Visual da Galeria ({editing.gallery.length} fotos)
+                  Gerenciador Visual da Galeria ({(editing.gallery || []).length} fotos)
                 </span>
                 <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
                   Clique em "Definir Capa" para escolher a imagem principal ou reorganize a ordem.
@@ -438,7 +438,7 @@ export function AdminPropertiesTab({
                             ? {
                                 ...prev,
                                 coverImage: prev.coverImage || url,
-                                gallery: [...prev.gallery, url],
+                                gallery: [...(prev.gallery || []), url],
                               }
                             : null
                         )
@@ -467,7 +467,7 @@ export function AdminPropertiesTab({
                       ? {
                           ...prev,
                           coverImage: prev.coverImage || newPhotoUrl.trim(),
-                          gallery: [...prev.gallery, newPhotoUrl.trim()],
+                          gallery: [...(prev.gallery || []), newPhotoUrl.trim()],
                         }
                       : null
                   );
@@ -479,9 +479,9 @@ export function AdminPropertiesTab({
               </button>
             </div>
 
-            {editing.gallery.length > 0 && (
+            {(editing.gallery || []).length > 0 && (
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
-                {editing.gallery.map((url, idx) => {
+                {(editing.gallery || []).map((url, idx) => {
                   const isCover = editing.coverImage === url;
                   return (
                     <div
@@ -524,7 +524,7 @@ export function AdminPropertiesTab({
                           <button
                             type="button"
                             onClick={() => moveGalleryItem(idx, 1)}
-                            disabled={idx === editing.gallery.length - 1}
+                            disabled={idx === (editing.gallery || []).length - 1}
                             className="p-0.5 disabled:opacity-30"
                             title="Mover para direita"
                           >

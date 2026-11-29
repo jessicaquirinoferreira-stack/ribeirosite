@@ -63,7 +63,8 @@ export function AdminAIStudio() {
 
   useEffect(() => {
     if (selectedProperty) {
-      setSelectedImage(selectedProperty.coverImage || selectedProperty.gallery[0] || '');
+      const gallery = selectedProperty.gallery || [];
+      setSelectedImage(selectedProperty.coverImage || gallery[0] || '');
     }
   }, [selectedProperty?.id]);
 
@@ -129,7 +130,14 @@ export function AdminAIStudio() {
     setErrorMessage('');
     setStatusMessage('');
     try {
-      const dataUrl = canvasRef.current.toDataURL('image/jpeg', 0.92);
+      let dataUrl: string;
+      try {
+        dataUrl = canvasRef.current.toDataURL('image/jpeg', 0.92);
+      } catch {
+        throw new Error(
+          'Esta imagem externa bloqueia exportação direta no navegador. Faça upload da fotografia pelo painel para tratá-la com IA.'
+        );
+      }
       const resp = await fetch('/api/blob/upload', {
         method: 'POST',
         headers: {
@@ -143,13 +151,14 @@ export function AdminAIStudio() {
           tenantId,
         }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || 'Falha no upload da foto tratada.');
 
+      const currentGallery = selectedProperty.gallery || [];
       await saveProperty({
         ...selectedProperty,
         coverImage: data.url,
-        gallery: [data.url, ...selectedProperty.gallery.filter((u) => u !== data.url)],
+        gallery: [data.url, ...currentGallery.filter((u) => u !== data.url)],
         aiAnalysisSummary: photoAnalysis
           ? `${photoAnalysis.ambiente}: ${photoAnalysis.iluminacao}`
           : selectedProperty.aiAnalysisSummary,
@@ -226,7 +235,7 @@ export function AdminAIStudio() {
         body: JSON.stringify({
           propertyTitle: selectedProperty.title,
           summary: selectedProperty.shortDescription || selectedProperty.description,
-          imageCount: Math.max(3, selectedProperty.gallery.length),
+          imageCount: Math.max(3, (selectedProperty.gallery || []).length),
         }),
       });
       const data = await resp.json();
@@ -307,7 +316,7 @@ export function AdminAIStudio() {
 
         {selectedProperty && (
           <div className="flex flex-wrap gap-2">
-            {selectedProperty.gallery.map((url, idx) => (
+            {(selectedProperty.gallery || []).map((url, idx) => (
               <button
                 key={`${url}-${idx}`}
                 type="button"

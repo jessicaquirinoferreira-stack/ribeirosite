@@ -25,7 +25,16 @@ interface AdminOverviewTabProps {
   landingPages: LandingPage[];
   leads: Lead[];
   onGoToTab: (
-    tab: 'properties' | 'ai' | 'developments' | 'leads' | 'testimonials' | 'settings' | 'tenants'
+    tab:
+      | 'properties'
+      | 'ai'
+      | 'developments'
+      | 'leads'
+      | 'testimonials'
+      | 'settings'
+      | 'tenants'
+      | 'backup'
+      | 'security'
   ) => void;
   onUpdateLeadStatus: (id: string, status: LeadStatus) => Promise<void>;
 }
@@ -66,28 +75,29 @@ export function AdminOverviewTab({
         }).format(totalPricedValue)
       : 'Sob consulta';
 
+  const regionsList = Array.isArray(config.regions) ? config.regions : [];
   const setupItems = [
     {
       label: 'WhatsApp Oficial',
-      ok: Boolean(config.whatsapp.trim()),
+      ok: Boolean((config.whatsapp || '').trim()),
       detail: config.whatsapp || 'Pendente — configure na aba Identidade & Temas',
     },
     {
       label: 'Registro CRECI',
-      ok: Boolean(config.creci.trim()),
+      ok: Boolean((config.creci || '').trim()),
       detail: config.creci ? `CRECI ${config.creci}` : 'Pendente de preenchimento',
     },
     {
       label: 'Cidade & Regiões',
-      ok: Boolean(config.city.trim() || config.regions.length > 0),
+      ok: Boolean((config.city || '').trim() || regionsList.length > 0),
       detail:
-        config.regions.length > 0
-          ? `${config.city ? `${config.city} · ` : ''}${config.regions.length} regiões`
+        regionsList.length > 0
+          ? `${config.city ? `${config.city} · ` : ''}${regionsList.length} regiões`
           : config.city || 'Nenhuma região cadastrada',
     },
     {
       label: 'Foto Oficial do Corretor',
-      ok: Boolean(config.brokerPhotoUrl.trim()),
+      ok: Boolean((config.brokerPhotoUrl || '').trim()),
       detail: config.brokerPhotoUrl ? 'Fotografia configurada' : 'Usando assinatura visual livre',
     },
     {
@@ -99,7 +109,9 @@ export function AdminOverviewTab({
     },
     {
       label: 'Analytics (GA4 / GTM)',
-      ok: Boolean(config.ga4MeasurementId.trim() || config.gtmContainerId.trim()),
+      ok: Boolean(
+        (config.ga4MeasurementId || '').trim() || (config.gtmContainerId || '').trim()
+      ),
       detail: config.ga4MeasurementId || config.gtmContainerId || 'Opcional não configurado',
     },
   ];
