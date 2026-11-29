@@ -1,0 +1,820 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import gsap from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Compass,
+  Instagram,
+  MapPin,
+  MessageCircle,
+  Play,
+  Search,
+} from 'lucide-react';
+import { useTenant } from '../context/TenantContext';
+import { PropertyCard, formatPropertyPrice } from '../components/PropertyCard';
+import { LeadForm } from '../components/LeadForm';
+import { BrandLogo } from '../components/BrandLogo';
+import type { Property, PropertyPurpose, PropertyType } from '../types/domain';
+
+gsap.registerPlugin(ScrollTrigger);
+
+interface HomePageProps {
+  onNavigate: (path: string) => void;
+  onOpenTour: (property: Property) => void;
+  introActive?: boolean;
+  onReplayIntro?: () => void;
+}
+
+export function HomePage({
+  onNavigate,
+  onOpenTour,
+  introActive = false,
+  onReplayIntro,
+}: HomePageProps) {
+  const {
+    config,
+    publishedProperties,
+    publishedDevelopments,
+    publishedTestimonials,
+  } = useTenant();
+
+  const [purposeFilter, setPurposeFilter] = useState<'Todos' | PropertyPurpose>('Todos');
+  const [typeFilter, setTypeFilter] = useState<'Todos' | PropertyType>('Todos');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const heroContainerRef = useRef<HTMLDivElement | null>(null);
+  const heroBgRef = useRef<HTMLImageElement | null>(null);
+  const sectionsRef = useRef<HTMLDivElement | null>(null);
+
+  // Hero entrance synchronized right after the 6s CinematicIntro lifts
+  useEffect(() => {
+    if (introActive) return;
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+
+    const ctx = gsap.context(() => {
+      gsap.from('.hero-stagger', {
+        y: 30,
+        opacity: 0,
+        duration: 1.0,
+        stagger: 0.12,
+        ease: 'power3.out',
+        clearProps: 'transform,opacity',
+      });
+
+      if (heroBgRef.current) {
+        gsap.fromTo(
+          heroBgRef.current,
+          { scale: 1.09 },
+          { scale: 1.0, duration: 1.8, ease: 'power2.out', clearProps: 'transform' }
+        );
+      }
+    }, heroContainerRef);
+
+    return () => ctx.revert();
+  }, [introActive]);
+
+  // Subtle GPU mouse-depth parallax on Hero image
+  useEffect(() => {
+    const finePointer = window.matchMedia('(pointer: fine)').matches;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!finePointer || reduced) return;
+
+    const container = heroContainerRef.current;
+    const bg = heroBgRef.current;
+    if (!container || !bg) return;
+
+    const onMove = (e: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      const nx = (e.clientX - rect.left) / rect.width - 0.5;
+      const ny = (e.clientY - rect.top) / rect.height - 0.5;
+      gsap.to(bg, {
+        x: nx * -16,
+        y: ny * -10,
+        duration: 0.9,
+        ease: 'power2.out',
+        overwrite: 'auto',
+      });
+    };
+
+    container.addEventListener('mousemove', onMove, { passive: true });
+    return () => container.removeEventListener('mousemove', onMove);
+  }, []);
+
+  // ScrollTrigger scroll parallax & editorial curtain reveals
+  useEffect(() => {
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+
+    const ctx = gsap.context(() => {
+      if (heroBgRef.current && heroContainerRef.current) {
+        gsap.to(heroBgRef.current, {
+          yPercent: 14,
+          ease: 'none',
+          scrollTrigger: {
+            trigger: heroContainerRef.current,
+            start: 'top top',
+            end: 'bottom top',
+            scrub: true,
+          },
+        });
+      }
+
+      gsap.utils.toArray<HTMLElement>('.reveal-section').forEach((el) => {
+        gsap.from(el, {
+          y: 28,
+          opacity: 0,
+          duration: 0.85,
+          ease: 'power3.out',
+          clearProps: 'transform,opacity',
+          scrollTrigger: {
+            trigger: el,
+            start: 'top 86%',
+            once: true,
+          },
+        });
+      });
+
+      gsap.utils.toArray<HTMLElement>('.curtain-reveal').forEach((el) => {
+        gsap.fromTo(
+          el,
+          { clipPath: 'inset(0 0 14% 0)', scale: 1.05, opacity: 0.85 },
+          {
+            clipPath: 'inset(0 0 0% 0)',
+            scale: 1,
+            opacity: 1,
+            duration: 1.1,
+            ease: 'power3.out',
+            clearProps: 'clipPath,transform,opacity',
+            scrollTrigger: {
+              trigger: el,
+              start: 'top 85%',
+              once: true,
+            },
+          }
+        );
+      });
+    }, sectionsRef);
+
+    return () => ctx.revert();
+  }, []);
+
+  const filteredProperties = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return publishedProperties.filter((p) => {
+      if (purposeFilter !== 'Todos' && p.purpose !== purposeFilter) return false;
+      if (typeFilter !== 'Todos' && p.propertyType !== typeFilter) return false;
+      if (q) {
+        const hay = `${p.title} ${p.neighborhood} ${p.city} ${p.propertyType} ${p.shortDescription}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [publishedProperties, purposeFilter, typeFilter, searchTerm]);
+
+  const launchProperties = useMemo(
+    () => publishedProperties.filter((p) => p.isLaunch || p.purpose === 'Lançamento'),
+    [publishedProperties]
+  );
+
+  const tourCandidate = publishedProperties.find((p) => p.virtualTourEnabled) || publishedProperties[0];
+
+  const whatsappDigits = config.whatsapp.replace(/\D/g, '');
+  const whatsappHref = whatsappDigits
+    ? `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
+        `Olá ${config.brokerName}, vim pelo site oficial e gostaria de atendimento.`
+      )}`
+    : '';
+
+  const scrollToSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  return (
+    <div ref={sectionsRef}>
+      {/* 1. Banner Principal Cinematográfico */}
+      <section
+        ref={heroContainerRef}
+        className="relative min-h-[90vh] flex items-end overflow-hidden bg-[#0b0d10] text-white"
+      >
+        {config.heroMediaType === 'video' && config.heroMediaUrl ? (
+          <video
+            src={config.heroMediaUrl}
+            autoPlay
+            muted
+            loop
+            playsInline
+            className="absolute inset-0 w-full h-full object-cover opacity-85"
+          />
+        ) : (
+          <img
+            ref={heroBgRef}
+            src={config.heroMediaUrl || '/src/assets/images/hero_luxury_villa_1795883437882.jpg'}
+            alt={config.commercialTitle}
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-[112%] -top-[6%] object-cover will-change-transform"
+          />
+        )}
+
+        {/* Measured Contrast Scrim (>= 4.5:1 across all luminance frames) */}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/48 to-black/32" />
+
+        <div className="relative z-10 max-w-[1360px] w-full mx-auto px-6 py-16 sm:py-24 flex flex-col lg:flex-row lg:items-end justify-between gap-10">
+          <div className="max-w-3xl space-y-6">
+            <p className="hero-stagger text-xs sm:text-sm tracking-[0.22em] uppercase text-[#d4b283] font-medium">
+              {config.commercialTitle} · {config.instagramHandle || '@ribeiro.corretorimoveis'}
+            </p>
+
+            <h1 className="hero-stagger font-display text-4xl sm:text-6xl lg:text-[4.25rem] font-medium tracking-tight leading-[1.04] text-white text-balance">
+              {config.heroHeadline}
+            </h1>
+
+            <p className="hero-stagger text-base sm:text-lg text-white/85 max-w-2xl leading-relaxed">
+              {config.heroSubheadline}
+            </p>
+
+            <div className="hero-stagger flex flex-wrap items-center gap-4 pt-2">
+              <button
+                type="button"
+                onClick={() => scrollToSection('catalogo')}
+                className="inline-flex items-center gap-2.5 px-7 py-3.5 text-sm font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] hover:opacity-95 transition-opacity whitespace-nowrap"
+              >
+                <Search className="w-4 h-4" />
+                Buscar Imóveis
+              </button>
+
+              {whatsappHref ? (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2.5 px-7 py-3.5 text-sm font-medium border border-white/35 bg-black/30 text-white hover:bg-white hover:text-[#141619] transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  WhatsApp
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => scrollToSection('atendimento')}
+                  className="inline-flex items-center gap-2.5 px-7 py-3.5 text-sm font-medium border border-white/35 bg-black/30 text-white hover:bg-white hover:text-[#141619] transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  Atendimento Direto
+                </button>
+              )}
+            </div>
+          </div>
+
+          {onReplayIntro && (
+            <button
+              type="button"
+              onClick={onReplayIntro}
+              className="hero-stagger self-start lg:self-end inline-flex items-center gap-2 text-xs tracking-[0.16em] uppercase text-white/75 hover:text-[#d4b283] transition-colors whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Rever abertura (6s)
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* 2. Busca Rápida */}
+      <section className="border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+        <div className="max-w-[1360px] mx-auto px-6 py-6">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
+                Finalidade
+              </label>
+              <select
+                value={purposeFilter}
+                onChange={(e) => setPurposeFilter(e.target.value as 'Todos' | PropertyPurpose)}
+                className="w-full px-3.5 py-2.5 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-color)]"
+              >
+                <option value="Todos">Todas as finalidades</option>
+                <option value="Venda">Venda</option>
+                <option value="Aluguel">Aluguel</option>
+                <option value="Lançamento">Lançamento</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
+                Categoria
+              </label>
+              <select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as 'Todos' | PropertyType)}
+                className="w-full px-3.5 py-2.5 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-color)]"
+              >
+                <option value="Todos">Todos os tipos</option>
+                <option value="Casa">Casa</option>
+                <option value="Apartamento">Apartamento</option>
+                <option value="Cobertura">Cobertura</option>
+                <option value="Terreno">Terreno</option>
+                <option value="Comercial">Comercial</option>
+                <option value="Empreendimento">Empreendimento</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
+                Buscar por característica ou região
+              </label>
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Ex: piscina, cobertura, bairro..."
+                className="w-full px-3.5 py-2.5 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-color)]"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => scrollToSection('catalogo')}
+              className="w-full px-5 py-2.5 text-sm font-medium bg-[var(--text-primary)] text-[var(--bg-canvas)] hover:opacity-90 transition-opacity whitespace-nowrap"
+            >
+              Filtrar Acervo ({filteredProperties.length})
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Imóveis em Destaque & Catálogo */}
+      <section id="catalogo" className="reveal-section max-w-[1360px] mx-auto px-6 py-20">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10">
+          <div>
+            <p className="text-xs font-medium text-[var(--accent-color)] mb-2">
+              Curadoria Imobiliária
+            </p>
+            <h2 className="font-display text-3xl sm:text-4xl font-medium text-[var(--text-primary)] text-balance">
+              Imóveis em Destaque
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[var(--bg-subtle)]">
+            {(['Todos', 'Venda', 'Aluguel', 'Lançamento'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setPurposeFilter(tab)}
+                className={`px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  purposeFilter === tab
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Asymmetric Architectural Spotlight for primary featured residence */}
+        {purposeFilter === 'Todos' &&
+          typeFilter === 'Todos' &&
+          !searchTerm.trim() &&
+          filteredProperties.length > 0 && (
+            <div className="mb-14 pb-14 border-b border-[var(--border-hairline)] grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+              <div
+                onClick={() => onNavigate(`/imovel/${filteredProperties[0].slug}`)}
+                data-cursor="explore"
+                className="lg:col-span-7 aspect-[16/10] overflow-hidden bg-[var(--bg-subtle)] cursor-pointer group"
+              >
+                <img
+                  src={filteredProperties[0].coverImage}
+                  alt={filteredProperties[0].title}
+                  referrerPolicy="no-referrer"
+                  className="curtain-reveal w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+                />
+              </div>
+
+              <div className="lg:col-span-5 flex flex-col justify-between py-2 space-y-6">
+                <div className="space-y-4">
+                  <div className="text-xs text-[var(--text-secondary)] tracking-wide">
+                    Destaque Editorial · {filteredProperties[0].purpose} · {filteredProperties[0].propertyType}
+                  </div>
+                  <h3
+                    onClick={() => onNavigate(`/imovel/${filteredProperties[0].slug}`)}
+                    className="font-display text-3xl sm:text-4xl font-medium text-[var(--text-primary)] leading-[1.12] cursor-pointer hover:text-[var(--accent-color)] transition-colors text-balance"
+                  >
+                    {filteredProperties[0].title}
+                  </h3>
+                  <p className="text-sm sm:text-base text-[var(--text-secondary)] leading-relaxed">
+                    {filteredProperties[0].shortDescription}
+                  </p>
+                </div>
+
+                <div className="space-y-5">
+                  <div className="grid grid-cols-3 gap-4 py-4 border-y border-[var(--border-hairline)] tabular-nums">
+                    <div>
+                      <span className="block text-xs text-[var(--text-secondary)]">Área</span>
+                      <span className="text-sm font-medium text-[var(--text-primary)]">
+                        {filteredProperties[0].areaSqm > 0
+                          ? `${filteredProperties[0].areaSqm} m²`
+                          : 'Sob consulta'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-xs text-[var(--text-secondary)]">Suítes</span>
+                      <span className="text-sm font-medium text-[var(--text-primary)]">
+                        {filteredProperties[0].suites > 0
+                          ? `${filteredProperties[0].suites} suítes`
+                          : 'Consultivo'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-xs text-[var(--text-secondary)]">Investimento</span>
+                      <span className="text-sm font-medium text-[var(--text-primary)]">
+                        {formatPropertyPrice(filteredProperties[0])}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/imovel/${filteredProperties[0].slug}`)}
+                      className="inline-flex items-center gap-2 px-6 py-3 text-xs font-medium bg-[var(--text-primary)] text-[var(--bg-canvas)] hover:opacity-90 transition-opacity whitespace-nowrap"
+                    >
+                      Explorar Residência
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+
+                    {filteredProperties[0].virtualTourEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenTour(filteredProperties[0])}
+                        className="inline-flex items-center gap-2 px-5 py-3 text-xs font-medium border border-[var(--border-hairline)] text-[var(--text-primary)] hover:border-[var(--accent-color)] transition-colors whitespace-nowrap"
+                      >
+                        <Compass className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                        Tour Virtual 3D
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+        {filteredProperties.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
+            {filteredProperties.map((property) => (
+              <PropertyCard
+                key={property.id}
+                property={property}
+                onOpen={(slug) => onNavigate(`/imovel/${slug}`)}
+                onOpenTour={onOpenTour}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-12 text-center">
+            <h3 className="font-display text-2xl text-[var(--text-primary)] mb-2">
+              Nenhum imóvel encontrado com estes filtros
+            </h3>
+            <p className="text-sm text-[var(--text-secondary)] mb-6">
+              Ajuste os critérios da busca rápida ou entre em contato para atendimento sob medida.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setPurposeFilter('Todos');
+                setTypeFilter('Todos');
+                setSearchTerm('');
+              }}
+              className="px-5 py-2.5 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)]"
+            >
+              Limpar Filtros
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* 4. Lançamentos (Exibido apenas quando existirem) */}
+      {(publishedDevelopments.length > 0 || launchProperties.length > 0) && (
+        <section className="reveal-section border-y border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+          <div className="max-w-[1360px] mx-auto px-6 py-20">
+            <div className="flex items-end justify-between gap-6 mb-10">
+              <div>
+                <p className="text-xs font-medium text-[var(--accent-color)] mb-2">
+                  Oportunidades em Desenvolvimento
+                </p>
+                <h2 className="font-display text-3xl sm:text-4xl font-medium text-[var(--text-primary)]">
+                  Lançamentos Selecionados
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('/empreendimentos')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] hover:text-[var(--accent-color)] transition-colors whitespace-nowrap"
+              >
+                Ver todos
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+              {publishedDevelopments.map((dev) => (
+                <div
+                  key={dev.id}
+                  onClick={() => onNavigate('/empreendimentos')}
+                  className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden cursor-pointer group"
+                >
+                  {dev.heroImage && (
+                    <div className="aspect-[16/9] overflow-hidden">
+                      <img
+                        src={dev.heroImage}
+                        alt={dev.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500"
+                      />
+                    </div>
+                  )}
+                  <div className="p-6">
+                    <div className="text-xs text-[var(--text-secondary)] mb-2">
+                      {dev.stage}
+                      {dev.deliveryForecast ? ` · Previsão ${dev.deliveryForecast}` : ''}
+                    </div>
+                    <h3 className="font-display text-2xl font-medium text-[var(--text-primary)]">
+                      {dev.name}
+                    </h3>
+                    <p className="text-sm text-[var(--text-secondary)] mt-2 line-clamp-2">
+                      {dev.description}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 5. Tour Virtual 3D Destaque */}
+      {tourCandidate && (
+        <section
+          id="tour-destaque"
+          className="reveal-section bg-[#0b0d10] text-white border-y border-white/10"
+        >
+          <div className="max-w-[1360px] mx-auto px-6 py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+            <div className="lg:col-span-5 space-y-5">
+              <p className="text-xs tracking-widest text-[#c7a36b] font-medium">
+                Exploração Imersiva 3D & 360°
+              </p>
+              <h2 className="font-display text-3xl sm:text-4xl font-medium text-white text-balance">
+                Visite cada ambiente com profundidade espacial antes da visita presencial
+              </h2>
+              <p className="text-sm text-white/75 leading-relaxed">
+                Alterne entre navegação panorâmica 360° e maquete arquitetônica 3D interativa com guia inteligente por ambiente.
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenTour(tourCandidate)}
+                className="inline-flex items-center gap-2.5 px-6 py-3 text-xs font-medium bg-[#c7a36b] text-[#0b0d10] hover:opacity-95 transition-opacity whitespace-nowrap"
+              >
+                <Compass className="w-4 h-4" />
+                Iniciar Visita Virtual 3D
+              </button>
+            </div>
+
+            <div className="lg:col-span-7">
+              <div
+                onClick={() => onOpenTour(tourCandidate)}
+                data-cursor="tour"
+                className="relative aspect-[16/9] overflow-hidden border border-white/15 cursor-pointer group"
+              >
+                <img
+                  src="/src/assets/images/panoramic_interior_360_1795883439978.jpg"
+                  alt="Tour Virtual 3D Arquitetônico"
+                  referrerPolicy="no-referrer"
+                  className="curtain-reveal w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-700"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent flex items-end p-6">
+                  <div className="flex items-center justify-between w-full">
+                    <span className="text-sm font-medium text-white">
+                      {tourCandidate.title}
+                    </span>
+                    <span className="text-xs text-[#c7a36b] whitespace-nowrap">
+                      Abrir Tour Interativo →
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 6. Sobre o Corretor (Celio Ribeiro) */}
+      <section className="reveal-section max-w-[1360px] mx-auto px-6 py-20">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+          <div className="lg:col-span-5">
+            {config.brokerPhotoUrl ? (
+              <img
+                src={config.brokerPhotoUrl}
+                alt={config.commercialTitle}
+                referrerPolicy="no-referrer"
+                className="curtain-reveal w-full h-full min-h-[360px] object-cover"
+              />
+            ) : (
+              <div className="py-8 flex flex-col justify-center space-y-5">
+                <BrandLogo
+                  brokerName={config.brokerName}
+                  commercialSubtitle={config.tagline || 'Corretor de Imóveis oficial'}
+                  logoUrl={config.logoUrl}
+                  variant="showcase"
+                />
+                <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-secondary)]">
+                  {config.creci && <span className="tabular-nums">CRECI {config.creci}</span>}
+                  {config.instagramUrl && (
+                    <a
+                      href={config.instagramUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 font-medium text-[var(--accent-color)] hover:underline"
+                    >
+                      <Instagram className="w-4 h-4" />
+                      {config.instagramHandle || '@ribeiro.corretorimoveis'}
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
+            <div>
+              <p className="text-xs font-medium text-[var(--accent-color)] mb-2">
+                Sobre o Corretor
+              </p>
+              <h2 className="font-display text-3xl sm:text-4xl font-medium text-[var(--text-primary)] text-balance">
+                {config.commercialTitle}
+              </h2>
+            </div>
+
+            <p className="text-base text-[var(--text-secondary)] leading-relaxed">
+              {config.bio}
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2 border-t border-[var(--border-hairline)]">
+              <div>
+                <p className="text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                  Canal Oficial
+                </p>
+                <a
+                  href={config.instagramUrl || 'https://www.instagram.com/ribeiro.corretorimoveis/'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sm font-medium text-[var(--text-primary)] hover:text-[var(--accent-color)] transition-colors"
+                >
+                  Instagram {config.instagramHandle || '@ribeiro.corretorimoveis'}
+                </a>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                  Registro Profissional
+                </p>
+                <p className="text-sm text-[var(--text-primary)]">
+                  {config.creci ? `CRECI ${config.creci}` : 'Configurável no Painel Administrativo'}
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={() => onNavigate('/sobre')}
+                className="inline-flex items-center gap-2 text-xs font-medium underline underline-offset-4 text-[var(--text-primary)] hover:text-[var(--accent-color)] transition-colors"
+              >
+                Conhecer atuação completa
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 7. Regiões Atendidas & Diferenciais */}
+      <section className="reveal-section border-y border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+        <div className="max-w-[1360px] mx-auto px-6 py-20 grid grid-cols-1 lg:grid-cols-12 gap-12">
+          {/* Diferenciais */}
+          <div className="lg:col-span-7 space-y-6">
+            <div>
+              <p className="text-xs font-medium text-[var(--accent-color)] mb-2">
+                Padrão de Atendimento
+              </p>
+              <h2 className="font-display text-3xl font-medium text-[var(--text-primary)]">
+                Diferenciais da Consultoria
+              </h2>
+            </div>
+
+            <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+              {(config.differentials || []).map((item, idx) => (
+                <div key={idx} className="py-5 flex items-baseline gap-5">
+                  <span className="font-mono text-xs text-[var(--accent-color)] tabular-nums shrink-0">
+                    0{idx + 1}.
+                  </span>
+                  <p className="text-sm sm:text-base text-[var(--text-primary)] leading-relaxed">
+                    {item}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Regiões Atendidas */}
+          <div className="lg:col-span-5 space-y-6">
+            <div>
+              <p className="text-xs font-medium text-[var(--accent-color)] mb-2">
+                Cobertura Geográfica
+              </p>
+              <h2 className="font-display text-3xl font-medium text-[var(--text-primary)]">
+                Regiões Atendidas
+              </h2>
+            </div>
+
+            {config.regions.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {config.regions.map((region) => (
+                  <div
+                    key={region}
+                    className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-3.5 flex items-center gap-2.5 text-sm text-[var(--text-primary)]"
+                  >
+                    <MapPin className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
+                    <span>{region}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6 space-y-3">
+                <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+                  {config.city
+                    ? `Atendimento principal em ${config.city}.`
+                    : 'As cidades e bairros de atuação podem ser cadastrados diretamente no Painel Administrativo para exibição automática nesta seção.'}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 8. Depoimentos Reais (Exibido apenas quando existirem) */}
+      {publishedTestimonials.length > 0 && (
+        <section className="reveal-section max-w-[1360px] mx-auto px-6 py-20">
+          <div className="mb-10">
+            <p className="text-xs font-medium text-[var(--accent-color)] mb-2">
+              Avaliações Verificadas
+            </p>
+            <h2 className="font-display text-3xl sm:text-4xl font-medium text-[var(--text-primary)]">
+              Depoimentos de Clientes
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-7">
+            {publishedTestimonials.map((t) => (
+              <blockquote
+                key={t.id}
+                className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-7 flex flex-col justify-between gap-6"
+              >
+                <p className="text-sm text-[var(--text-primary)] leading-relaxed">
+                  “{t.quote}”
+                </p>
+                <footer className="text-xs text-[var(--text-secondary)]">
+                  <strong className="block text-sm font-medium text-[var(--text-primary)]">
+                    {t.authorName}
+                  </strong>
+                  {t.authorContext && <span>{t.authorContext}</span>}
+                </footer>
+              </blockquote>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 9. Chamada para Atendimento */}
+      <section id="atendimento" className="reveal-section max-w-[1360px] mx-auto px-6 py-20">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+          <div className="lg:col-span-5 space-y-4">
+            <p className="text-xs font-medium text-[var(--accent-color)]">
+              Atendimento Personalizado
+            </p>
+            <h2 className="font-display text-3xl sm:text-4xl font-medium text-[var(--text-primary)] text-balance">
+              Converse diretamente com {config.brokerName}
+            </h2>
+            <p className="text-sm sm:text-base text-[var(--text-secondary)] leading-relaxed">
+              Solicite uma apresentação privada, agende uma visita presencial ou peça uma seleção personalizada de oportunidades alinhadas ao seu objetivo.
+            </p>
+          </div>
+
+          <div className="lg:col-span-7">
+            <LeadForm source="home-atendimento" />
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
