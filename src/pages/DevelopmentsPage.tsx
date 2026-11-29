@@ -81,9 +81,9 @@ export function DevelopmentsPage({
                     <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
                       {dev.description}
                     </p>
-                    {dev.highlights.length > 0 && (
+                    {(dev.highlights || []).length > 0 && (
                       <ul className="pt-3 border-t border-[var(--border-hairline)] space-y-1.5 text-xs text-[var(--text-secondary)]">
-                        {dev.highlights.map((h, i) => (
+                        {(dev.highlights || []).map((h, i) => (
                           <li key={i}>• {h}</li>
                         ))}
                       </ul>

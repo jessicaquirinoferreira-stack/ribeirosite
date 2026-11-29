@@ -10,10 +10,12 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   deleteDoc,
   where,
 } from 'firebase/firestore';
@@ -50,6 +52,237 @@ import type {
   TenantSiteConfig,
   Testimonial,
 } from '../types/domain';
+
+function toIsoTimestamp(val: unknown): string | undefined {
+  if (!val) return undefined;
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object') {
+    const maybe = val as { toDate?: () => Date; seconds?: number };
+    if (typeof maybe.toDate === 'function') {
+      return maybe.toDate().toISOString();
+    }
+    if (typeof maybe.seconds === 'number') {
+      return new Date(maybe.seconds * 1000).toISOString();
+    }
+  }
+  return undefined;
+}
+
+function parseMs(val: unknown): number {
+  const iso = toIsoTimestamp(val);
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function normalizeSlug(raw: string, fallbackPrefix = 'item'): string {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 150);
+  if (cleaned.length >= 3) return cleaned;
+  const padded = `${fallbackPrefix}-${cleaned || Date.now().toString(36)}`;
+  return padded.slice(0, 150);
+}
+
+function clampStr(val: unknown, maxLen: number): string {
+  return String(val ?? '').trim().slice(0, maxLen);
+}
+
+function clampNum(val: unknown, min: number, max?: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  const floored = Math.max(min, n);
+  return typeof max === 'number' ? Math.min(max, floored) : floored;
+}
+
+function sanitizeConfigForFirestore(
+  cfg: TenantSiteConfig,
+  tenantId: string,
+  ownerUid: string
+) {
+  const validPresets = new Set([
+    'luxo-contemporaneo',
+    'minimalista-premium',
+    'imobiliario-moderno',
+    'elegancia-classica',
+    'arquitetura-editorial',
+  ]);
+  const brokerName = clampStr(cfg.brokerName, 120);
+  const commercialTitle = clampStr(cfg.commercialTitle, 160);
+  return {
+    tenantId,
+    ownerUid: clampStr(ownerUid, 128) || 'tenant-owner',
+    brokerName: brokerName.length >= 2 ? brokerName : 'Corretor',
+    commercialTitle: commercialTitle.length >= 2 ? commercialTitle : 'Consultoria Imobiliária',
+    tagline: clampStr(cfg.tagline, 240),
+    instagramHandle: clampStr(cfg.instagramHandle, 80),
+    instagramUrl: clampStr(cfg.instagramUrl, 300),
+    creci: clampStr(cfg.creci, 60),
+    phone: clampStr(cfg.phone, 40),
+    whatsapp: clampStr(cfg.whatsapp, 40),
+    email: clampStr(cfg.email, 140),
+    city: clampStr(cfg.city, 120),
+    address: clampStr(cfg.address, 240),
+    regions: (Array.isArray(cfg.regions) ? cfg.regions : [])
+      .map((r) => clampStr(r, 80))
+      .filter(Boolean)
+      .slice(0, 20),
+    differentials: (Array.isArray(cfg.differentials) ? cfg.differentials : [])
+      .map((d) => clampStr(d, 240))
+      .filter(Boolean)
+      .slice(0, 12),
+    bio: clampStr(cfg.bio, 3000),
+    brokerPhotoUrl: clampStr(cfg.brokerPhotoUrl, 2000),
+    logoUrl: clampStr(cfg.logoUrl, 2000),
+    heroHeadline: clampStr(cfg.heroHeadline, 180),
+    heroSubheadline: clampStr(cfg.heroSubheadline, 400),
+    heroMediaUrl: clampStr(cfg.heroMediaUrl, 2000),
+    heroMediaType: cfg.heroMediaType === 'video' ? ('video' as const) : ('image' as const),
+    themePreset: validPresets.has(cfg.themePreset)
+      ? cfg.themePreset
+      : 'luxo-contemporaneo',
+    accentColor: clampStr(cfg.accentColor, 24),
+    darkModeDefault: Boolean(cfg.darkModeDefault),
+    ga4MeasurementId: clampStr(cfg.ga4MeasurementId, 40),
+    gtmContainerId: clampStr(cfg.gtmContainerId, 40),
+  };
+}
+
+function sanitizePropertyForFirestore(
+  prop: Property,
+  tenantId: string,
+  ownerUid: string
+) {
+  const title = clampStr(prop.title, 180);
+  const safeTitle = title.length >= 3 ? title : `${title || 'Imóvel'} Residencial`;
+  const validPurposes = new Set(['Venda', 'Aluguel', 'Lançamento']);
+  const validTypes = new Set([
+    'Casa',
+    'Apartamento',
+    'Cobertura',
+    'Terreno',
+    'Comercial',
+    'Empreendimento',
+  ]);
+  const validStatuses = new Set([
+    'rascunho',
+    'publicado',
+    'reservado',
+    'vendido',
+    'arquivado',
+  ]);
+  return {
+    id: clampStr(prop.id, 128),
+    tenantId,
+    ownerUid: clampStr(ownerUid, 128) || 'tenant-owner',
+    title: safeTitle,
+    slug: normalizeSlug(prop.slug || safeTitle, 'imovel'),
+    purpose: validPurposes.has(prop.purpose) ? prop.purpose : 'Venda',
+    propertyType: validTypes.has(prop.propertyType) ? prop.propertyType : 'Casa',
+    status: validStatuses.has(prop.status) ? prop.status : 'rascunho',
+    featured: Boolean(prop.featured),
+    isLaunch: Boolean(prop.isLaunch),
+    isDemoTemplate: Boolean(prop.isDemoTemplate),
+    price: clampNum(prop.price, 0),
+    priceOnRequest: Boolean(prop.priceOnRequest),
+    areaSqm: clampNum(prop.areaSqm, 0),
+    bedrooms: clampNum(prop.bedrooms, 0, 50),
+    suites: clampNum(prop.suites, 0, 50),
+    bathrooms: clampNum(prop.bathrooms, 0, 50),
+    parkingSpaces: clampNum(prop.parkingSpaces, 0, 100),
+    neighborhood: clampStr(prop.neighborhood, 120),
+    city: clampStr(prop.city, 120),
+    state: clampStr(prop.state, 40),
+    shortDescription: clampStr(prop.shortDescription, 400),
+    description: clampStr(prop.description, 6000),
+    seoTitle: clampStr(prop.seoTitle, 160),
+    seoDescription: clampStr(prop.seoDescription, 320),
+    coverImage: clampStr(prop.coverImage, 2000),
+    gallery: (Array.isArray(prop.gallery) ? prop.gallery : [])
+      .map((u) => clampStr(u, 2000))
+      .filter(Boolean)
+      .slice(0, 20),
+    virtualTourEnabled: Boolean(prop.virtualTourEnabled),
+    cinematicVideoUrl: clampStr(prop.cinematicVideoUrl, 2000),
+    aiAnalysisSummary: clampStr(prop.aiAnalysisSummary, 2000),
+  };
+}
+
+function sanitizeDevelopmentForFirestore(
+  dev: Development,
+  tenantId: string,
+  ownerUid: string
+) {
+  const name = clampStr(dev.name, 160);
+  const safeName = name.length >= 2 ? name : 'Empreendimento';
+  const validStages = new Set(['Pré-lançamento', 'Lançamento', 'Em Obras', 'Pronto']);
+  return {
+    id: clampStr(dev.id, 128),
+    tenantId,
+    ownerUid: clampStr(ownerUid, 128) || 'tenant-owner',
+    name: safeName,
+    slug: normalizeSlug(dev.slug || safeName, 'emp'),
+    stage: validStages.has(dev.stage) ? dev.stage : 'Lançamento',
+    deliveryForecast: clampStr(dev.deliveryForecast, 80),
+    description: clampStr(dev.description, 4000),
+    heroImage: clampStr(dev.heroImage, 2000),
+    gallery: (Array.isArray(dev.gallery) ? dev.gallery : [])
+      .map((u) => clampStr(u, 2000))
+      .filter(Boolean)
+      .slice(0, 20),
+    highlights: (Array.isArray(dev.highlights) ? dev.highlights : [])
+      .map((h) => clampStr(h, 200))
+      .filter(Boolean)
+      .slice(0, 12),
+    published: Boolean(dev.published),
+  };
+}
+
+function sanitizeLandingPageForFirestore(
+  lp: LandingPage,
+  tenantId: string,
+  ownerUid: string
+) {
+  const title = clampStr(lp.title, 160);
+  const safeTitle = title.length >= 2 ? title : 'Campanha';
+  const headline = clampStr(lp.headline, 200);
+  return {
+    id: clampStr(lp.id, 128),
+    tenantId,
+    ownerUid: clampStr(ownerUid, 128) || 'tenant-owner',
+    title: safeTitle,
+    slug: normalizeSlug(lp.slug || safeTitle, 'lp'),
+    headline: headline.length >= 2 ? headline : safeTitle,
+    subheadline: clampStr(lp.subheadline, 500),
+    ctaText: clampStr(lp.ctaText, 80),
+    heroImage: clampStr(lp.heroImage, 2000),
+    propertyId: clampStr(lp.propertyId, 128),
+    published: Boolean(lp.published),
+  };
+}
+
+function sanitizeTestimonialForFirestore(
+  t: Testimonial,
+  tenantId: string,
+  ownerUid: string
+) {
+  const authorName = clampStr(t.authorName, 120);
+  const rawQuote = clampStr(t.quote, 1200);
+  const safeQuote = rawQuote.length >= 10 ? rawQuote : `${rawQuote} Atendimento recomendado.`.trim();
+  return {
+    id: clampStr(t.id, 128),
+    tenantId,
+    ownerUid: clampStr(ownerUid, 128) || 'tenant-owner',
+    authorName: authorName.length >= 2 ? authorName : 'Cliente',
+    authorContext: clampStr(t.authorContext, 120),
+    quote: safeQuote,
+    published: Boolean(t.published),
+  };
+}
 
 function normalizeConfig(
   raw: Partial<TenantSiteConfig> | undefined | null,
@@ -88,6 +321,8 @@ function normalizeConfig(
     differentials: Array.isArray(src.differentials)
       ? src.differentials
       : INITIAL_TENANT_CONFIG.differentials,
+    createdAt: toIsoTimestamp(src.createdAt),
+    updatedAt: toIsoTimestamp(src.updatedAt),
   };
 }
 
@@ -168,6 +403,7 @@ interface TenantContextValue {
   updateLeadStatus: (id: string, status: LeadStatus) => Promise<void>;
   deleteLead: (id: string) => Promise<void>;
   createNewTenantWorkspace: (newTenantId: string, brokerName: string) => Promise<void>;
+  syncWorkspaceToFirestore: () => Promise<void>;
   exportFullBackup: (scope?: 'all' | 'tenant') => Promise<{
     tenantsCount: number;
     mediaCount: number;
@@ -196,6 +432,29 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
 
   const isAdminAuthenticated = Boolean(adminToken || (firebaseUser && firebaseUser.emailVerified));
   const firebaseSyncActive = Boolean(firebaseUser && firebaseUser.emailVerified);
+
+  const serverUpdatedAtMsRef = React.useRef<number>(0);
+  const firestoreTenantExistsRef = React.useRef<boolean>(false);
+  const firestoreUpdatedAtMsRef = React.useRef<number>(0);
+  const latestStateRef = React.useRef({
+    config,
+    properties,
+    developments,
+    landingPages,
+    testimonials,
+    leads,
+  });
+
+  useEffect(() => {
+    latestStateRef.current = {
+      config,
+      properties,
+      developments,
+      landingPages,
+      testimonials,
+      leads,
+    };
+  }, [config, properties, developments, landingPages, testimonials, leads]);
 
   // Initial Firestore connectivity probe
   useEffect(() => {
@@ -247,10 +506,13 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, [tenantId]);
 
-  // Load tenant data from server preview store + Firestore public/admin listeners
+  // Load tenant data from server / Vercel Blob store
   useEffect(() => {
     let active = true;
     setLoading(true);
+    firestoreTenantExistsRef.current = false;
+    firestoreUpdatedAtMsRef.current = 0;
+    serverUpdatedAtMsRef.current = 0;
 
     async function loadPreviewBundle() {
       try {
@@ -261,27 +523,56 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
           if (resp.ok) {
             const data = await resp.json();
             if (active && data.exists) {
-              if (data.config?.tenantId) setConfig(normalizeConfig(data.config, tenantId));
-              if (Array.isArray(data.properties)) setProperties(data.properties);
-              if (Array.isArray(data.developments)) setDevelopments(data.developments);
-              if (Array.isArray(data.landingPages)) setLandingPages(data.landingPages);
-              if (Array.isArray(data.testimonials)) setTestimonials(data.testimonials);
-              if (Array.isArray(data.leads)) setLeads(data.leads);
+              const normalized = normalizeConfig(data.config, tenantId);
+              const srvMs = parseMs(normalized.updatedAt);
+              serverUpdatedAtMsRef.current = srvMs;
+
+              if (
+                !firestoreTenantExistsRef.current ||
+                srvMs >= firestoreUpdatedAtMsRef.current
+              ) {
+                if (data.config?.tenantId) {
+                  setConfig(normalized);
+                  setIsDark(Boolean(normalized.darkModeDefault));
+                }
+                if (Array.isArray(data.properties)) setProperties(data.properties);
+                if (Array.isArray(data.developments)) setDevelopments(data.developments);
+                if (Array.isArray(data.landingPages)) setLandingPages(data.landingPages);
+                if (Array.isArray(data.testimonials)) setTestimonials(data.testimonials);
+                if (Array.isArray(data.leads)) setLeads(data.leads);
+              }
               setLoading(false);
               return;
             }
           }
         }
+
         const pubResp = await fetch(`/api/tenant/${encodeURIComponent(tenantId)}/public`);
         if (pubResp.ok) {
           const pubData = await pubResp.json();
           if (active && pubData.exists) {
-            if (pubData.config?.tenantId) setConfig(normalizeConfig(pubData.config, tenantId));
-            if (Array.isArray(pubData.properties)) setProperties(pubData.properties);
-            if (Array.isArray(pubData.developments)) setDevelopments(pubData.developments);
-            if (Array.isArray(pubData.landingPages)) setLandingPages(pubData.landingPages);
-            if (Array.isArray(pubData.testimonials)) setTestimonials(pubData.testimonials);
-          } else if (active && tenantId === DEFAULT_TENANT_ID) {
+            const normalized = normalizeConfig(pubData.config, tenantId);
+            const srvMs = parseMs(normalized.updatedAt);
+            serverUpdatedAtMsRef.current = srvMs;
+
+            if (
+              !firestoreTenantExistsRef.current ||
+              srvMs >= firestoreUpdatedAtMsRef.current
+            ) {
+              if (pubData.config?.tenantId) {
+                setConfig(normalized);
+                setIsDark(Boolean(normalized.darkModeDefault));
+              }
+              if (Array.isArray(pubData.properties)) setProperties(pubData.properties);
+              if (Array.isArray(pubData.developments)) setDevelopments(pubData.developments);
+              if (Array.isArray(pubData.landingPages)) setLandingPages(pubData.landingPages);
+              if (Array.isArray(pubData.testimonials)) setTestimonials(pubData.testimonials);
+            }
+          } else if (
+            active &&
+            tenantId === DEFAULT_TENANT_ID &&
+            !firestoreTenantExistsRef.current
+          ) {
             setConfig(INITIAL_TENANT_CONFIG);
             setProperties(INITIAL_PORTFOLIO_TEMPLATES);
             setDevelopments(INITIAL_DEVELOPMENTS);
@@ -290,7 +581,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } catch {
-        // fallback to initial defaults
+        // fallback to Firestore / initial defaults
       } finally {
         if (active) setLoading(false);
       }
@@ -302,7 +593,11 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     };
   }, [tenantId, adminToken]);
 
-  // Firestore real-time listeners (when Firebase config doc exists and user is authenticated)
+  const isBootstrappedSuperAdmin = Boolean(
+    firebaseSyncActive && firebaseUser?.email === 'jonasweb2rj@gmail.com'
+  );
+
+  // Firestore real-time listeners (public published items or full tenant inventory when authenticated)
   useEffect(() => {
     const tenantDocRef = doc(db, 'tenants', tenantId);
     let unsubProps: (() => void) | undefined;
@@ -311,30 +606,60 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     let unsubTestimonials: (() => void) | undefined;
     let unsubLeads: (() => void) | undefined;
 
+    const shouldAcceptFirestoreSnapshot = () => {
+      const srvMs = serverUpdatedAtMsRef.current;
+      const fsMs = firestoreUpdatedAtMsRef.current;
+      if (srvMs > 0 && fsMs > 0 && srvMs > fsMs + 2000 && !firebaseSyncActive) {
+        return false;
+      }
+      return true;
+    };
+
     const unsubConfig = onSnapshot(
       tenantDocRef,
       (snap) => {
         if (snap.exists()) {
-          const data = snap.data() as TenantSiteConfig;
-          setConfig((prev) => normalizeConfig({ ...prev, ...data }, tenantId));
-          setIsDark(Boolean(data.darkModeDefault));
+          firestoreTenantExistsRef.current = true;
+          const raw = snap.data();
+          const fsMs = parseMs(raw.updatedAt);
+          firestoreUpdatedAtMsRef.current = fsMs;
+          if (shouldAcceptFirestoreSnapshot()) {
+            const normalized = normalizeConfig(raw as Partial<TenantSiteConfig>, tenantId);
+            setConfig((prev) => normalizeConfig({ ...prev, ...normalized }, tenantId));
+            setIsDark(Boolean(normalized.darkModeDefault));
+          }
+        } else {
+          firestoreTenantExistsRef.current = false;
         }
       },
       () => {
-        // Public config read failure falls back cleanly to local/preview bundle
+        // Public config read failure falls back cleanly to server/preview bundle
       }
     );
 
     const propsCol = collection(db, 'tenants', tenantId, 'properties');
     const propsQuery = firebaseSyncActive
-      ? query(propsCol, where('ownerUid', '==', firebaseUser!.uid))
+      ? isBootstrappedSuperAdmin
+        ? propsCol
+        : query(propsCol, where('ownerUid', '==', firebaseUser!.uid))
       : query(propsCol, where('status', '==', 'publicado'));
 
     unsubProps = onSnapshot(
       propsQuery,
       (snap) => {
-        if (!snap.empty) {
-          setProperties(snap.docs.map((d) => ({ ...(d.data() as Property), id: d.id })));
+        if (!shouldAcceptFirestoreSnapshot()) return;
+        if (!snap.empty || firestoreTenantExistsRef.current) {
+          setProperties(
+            snap.docs.map((d) => {
+              const raw = d.data() as Record<string, unknown>;
+              return {
+                ...(raw as unknown as Property),
+                id: d.id,
+                createdAt: toIsoTimestamp(raw.createdAt),
+                updatedAt: toIsoTimestamp(raw.updatedAt),
+              };
+            })
+          );
         }
       },
       () => {
@@ -344,14 +669,27 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
 
     const devsCol = collection(db, 'tenants', tenantId, 'developments');
     const devsQuery = firebaseSyncActive
-      ? query(devsCol, where('ownerUid', '==', firebaseUser!.uid))
+      ? isBootstrappedSuperAdmin
+        ? devsCol
+        : query(devsCol, where('ownerUid', '==', firebaseUser!.uid))
       : query(devsCol, where('published', '==', true));
 
     unsubDevs = onSnapshot(
       devsQuery,
       (snap) => {
-        if (!snap.empty) {
-          setDevelopments(snap.docs.map((d) => ({ ...(d.data() as Development), id: d.id })));
+        if (!shouldAcceptFirestoreSnapshot()) return;
+        if (!snap.empty || firestoreTenantExistsRef.current) {
+          setDevelopments(
+            snap.docs.map((d) => {
+              const raw = d.data() as Record<string, unknown>;
+              return {
+                ...(raw as unknown as Development),
+                id: d.id,
+                createdAt: toIsoTimestamp(raw.createdAt),
+                updatedAt: toIsoTimestamp(raw.updatedAt),
+              };
+            })
+          );
         }
       },
       () => {}
@@ -359,14 +697,27 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
 
     const lpsCol = collection(db, 'tenants', tenantId, 'landingPages');
     const lpsQuery = firebaseSyncActive
-      ? query(lpsCol, where('ownerUid', '==', firebaseUser!.uid))
+      ? isBootstrappedSuperAdmin
+        ? lpsCol
+        : query(lpsCol, where('ownerUid', '==', firebaseUser!.uid))
       : query(lpsCol, where('published', '==', true));
 
     unsubLps = onSnapshot(
       lpsQuery,
       (snap) => {
-        if (!snap.empty) {
-          setLandingPages(snap.docs.map((d) => ({ ...(d.data() as LandingPage), id: d.id })));
+        if (!shouldAcceptFirestoreSnapshot()) return;
+        if (!snap.empty || firestoreTenantExistsRef.current) {
+          setLandingPages(
+            snap.docs.map((d) => {
+              const raw = d.data() as Record<string, unknown>;
+              return {
+                ...(raw as unknown as LandingPage),
+                id: d.id,
+                createdAt: toIsoTimestamp(raw.createdAt),
+                updatedAt: toIsoTimestamp(raw.updatedAt),
+              };
+            })
+          );
         }
       },
       () => {}
@@ -374,14 +725,27 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
 
     const testCol = collection(db, 'tenants', tenantId, 'testimonials');
     const testQuery = firebaseSyncActive
-      ? query(testCol, where('ownerUid', '==', firebaseUser!.uid))
+      ? isBootstrappedSuperAdmin
+        ? testCol
+        : query(testCol, where('ownerUid', '==', firebaseUser!.uid))
       : query(testCol, where('published', '==', true));
 
     unsubTestimonials = onSnapshot(
       testQuery,
       (snap) => {
-        if (!snap.empty) {
-          setTestimonials(snap.docs.map((d) => ({ ...(d.data() as Testimonial), id: d.id })));
+        if (!shouldAcceptFirestoreSnapshot()) return;
+        if (!snap.empty || firestoreTenantExistsRef.current) {
+          setTestimonials(
+            snap.docs.map((d) => {
+              const raw = d.data() as Record<string, unknown>;
+              return {
+                ...(raw as unknown as Testimonial),
+                id: d.id,
+                createdAt: toIsoTimestamp(raw.createdAt),
+                updatedAt: toIsoTimestamp(raw.updatedAt),
+              };
+            })
+          );
         }
       },
       () => {}
@@ -389,15 +753,24 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
 
     if (firebaseSyncActive && firebaseUser) {
       const leadsCol = collection(db, 'tenants', tenantId, 'leads');
-      const leadsQuery =
-        firebaseUser.email === 'jonasweb2rj@gmail.com'
-          ? leadsCol
-          : query(leadsCol, where('tenantOwnerUid', '==', firebaseUser.uid));
+      const leadsQuery = isBootstrappedSuperAdmin
+        ? leadsCol
+        : query(leadsCol, where('tenantOwnerUid', '==', firebaseUser.uid));
 
       unsubLeads = onSnapshot(
         leadsQuery,
         (snap) => {
-          setLeads(snap.docs.map((d) => ({ ...(d.data() as Lead), id: d.id })));
+          setLeads(
+            snap.docs.map((d) => {
+              const raw = d.data() as Record<string, unknown>;
+              return {
+                ...(raw as unknown as Lead),
+                id: d.id,
+                createdAt: toIsoTimestamp(raw.createdAt),
+                updatedAt: toIsoTimestamp(raw.updatedAt),
+              };
+            })
+          );
         },
         (err) => {
           console.warn('Leads snapshot notice:', err.message);
@@ -413,7 +786,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       unsubTestimonials?.();
       unsubLeads?.();
     };
-  }, [tenantId, firebaseSyncActive, firebaseUser]);
+  }, [tenantId, firebaseSyncActive, firebaseUser, isBootstrappedSuperAdmin]);
 
   const syncServerBundle = useCallback(
     async (
@@ -428,6 +801,8 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       }>
     ) => {
       if (!token) return;
+      const snapshot = latestStateRef.current;
+      const cfg = override.config ?? snapshot.config;
       const resp = await fetch(`/api/tenant/${encodeURIComponent(tenantId)}/admin-bundle`, {
         method: 'PUT',
         headers: {
@@ -435,12 +810,12 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          config: override.config ?? config,
-          properties: override.properties ?? properties,
-          developments: override.developments ?? developments,
-          landingPages: override.landingPages ?? landingPages,
-          testimonials: override.testimonials ?? testimonials,
-          leads: override.leads ?? leads,
+          config: cfg,
+          properties: override.properties ?? snapshot.properties,
+          developments: override.developments ?? snapshot.developments,
+          landingPages: override.landingPages ?? snapshot.landingPages,
+          testimonials: override.testimonials ?? snapshot.testimonials,
+          leads: override.leads ?? snapshot.leads,
         }),
       });
       if (!resp.ok) {
@@ -450,30 +825,184 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
         }
         throw new Error(err.error || 'Não foi possível salvar os dados no servidor.');
       }
+      const result = await resp.json().catch(() => ({}));
+      if (result?.updatedAt) {
+        serverUpdatedAtMsRef.current = parseMs(result.updatedAt);
+      } else {
+        serverUpdatedAtMsRef.current = Date.now();
+      }
     },
-    [tenantId, config, properties, developments, landingPages, testimonials, leads]
+    [tenantId]
   );
 
-  // Bootstrap tenant doc in Firestore when verified Firebase user signs in
+  // Upsert helper preserving existing Firestore createdAt & ownerUid so allow update never fails
+  const upsertFirestoreDoc = useCallback(
+    async (
+      docRef: ReturnType<typeof doc>,
+      sanitizedFields: Record<string, unknown>,
+      fallbackOwnerUid: string,
+      pathStr: string
+    ) => {
+      try {
+        const existingSnap = await getDoc(docRef);
+        const existingData = existingSnap.exists()
+          ? (existingSnap.data() as Record<string, unknown>)
+          : null;
+        await setDoc(docRef, {
+          ...sanitizedFields,
+          ownerUid: existingData?.ownerUid || fallbackOwnerUid,
+          createdAt: existingData?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, pathStr);
+      }
+    },
+    []
+  );
+
+  const touchFirestoreTenantUpdatedAt = useCallback(
+    async (uid: string) => {
+      const tenantRef = doc(db, 'tenants', tenantId);
+      const snap = await getDoc(tenantRef);
+      if (snap.exists()) {
+        const existingData = snap.data() as Partial<TenantSiteConfig>;
+        const sanitized = sanitizeConfigForFirestore(
+          normalizeConfig({ ...latestStateRef.current.config, ...existingData }, tenantId),
+          tenantId,
+          String(existingData.ownerUid || uid)
+        );
+        await setDoc(tenantRef, {
+          ...sanitized,
+          createdAt: existingData.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    },
+    [tenantId]
+  );
+
+  const syncWorkspaceToFirestore = useCallback(async () => {
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      throw new Error('Entre com Google (Firebase Auth) para sincronizar com o Firestore.');
+    }
+    const uid = firebaseUser.uid;
+    const snap = latestStateRef.current;
+    const tenantRef = doc(db, 'tenants', tenantId);
+
+    const existingTenant = await getDoc(tenantRef);
+    const existingData = existingTenant.exists()
+      ? (existingTenant.data() as Record<string, unknown>)
+      : null;
+
+    await setDoc(tenantRef, {
+      ...sanitizeConfigForFirestore(snap.config, tenantId, String(existingData?.ownerUid || uid)),
+      createdAt: existingData?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    firestoreTenantExistsRef.current = true;
+
+    const syncCollection = async <T extends { id: string }>(
+      colName: string,
+      items: T[],
+      sanitizer: (item: T, owner: string) => Record<string, unknown>
+    ) => {
+      const colRef = collection(db, 'tenants', tenantId, colName);
+      const isSuperAdmin = firebaseUser.email === 'jonasweb2rj@gmail.com';
+      const existingDocs = await getDocs(
+        isSuperAdmin ? colRef : query(colRef, where('ownerUid', '==', uid))
+      );
+      const targetIds = new Set(items.map((i) => i.id));
+      for (const d of existingDocs.docs) {
+        if (!targetIds.has(d.id)) {
+          await deleteDoc(doc(db, 'tenants', tenantId, colName, d.id));
+        }
+      }
+      for (const item of items) {
+        const ref = doc(db, 'tenants', tenantId, colName, item.id);
+        await upsertFirestoreDoc(
+          ref,
+          sanitizer(item, uid),
+          uid,
+          `tenants/${tenantId}/${colName}/${item.id}`
+        );
+      }
+    };
+
+    await syncCollection('properties', snap.properties, (p, o) =>
+      sanitizePropertyForFirestore(p, tenantId, o)
+    );
+    await syncCollection('developments', snap.developments, (d, o) =>
+      sanitizeDevelopmentForFirestore(d, tenantId, o)
+    );
+    await syncCollection('landingPages', snap.landingPages, (l, o) =>
+      sanitizeLandingPageForFirestore(l, tenantId, o)
+    );
+    await syncCollection('testimonials', snap.testimonials, (t, o) =>
+      sanitizeTestimonialForFirestore(t, tenantId, o)
+    );
+
+    firestoreUpdatedAtMsRef.current = Date.now();
+  }, [firebaseUser, tenantId, upsertFirestoreDoc]);
+
+  // Bootstrap tenant & catalog in Firestore when verified Firebase user signs in
   const ensureFirestoreTenantSeeded = useCallback(
     async (uid: string) => {
       try {
         const ref = doc(db, 'tenants', tenantId);
         const snap = await getDoc(ref);
         if (!snap.exists()) {
+          const cur = latestStateRef.current;
           await setDoc(ref, {
-            ...config,
-            tenantId,
-            ownerUid: uid,
+            ...sanitizeConfigForFirestore(cur.config, tenantId, uid),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          firestoreTenantExistsRef.current = true;
+          for (const p of cur.properties) {
+            await upsertFirestoreDoc(
+              doc(db, 'tenants', tenantId, 'properties', p.id),
+              sanitizePropertyForFirestore(p, tenantId, uid),
+              uid,
+              `tenants/${tenantId}/properties/${p.id}`
+            );
+          }
+          for (const d of cur.developments) {
+            await upsertFirestoreDoc(
+              doc(db, 'tenants', tenantId, 'developments', d.id),
+              sanitizeDevelopmentForFirestore(d, tenantId, uid),
+              uid,
+              `tenants/${tenantId}/developments/${d.id}`
+            );
+          }
+          for (const l of cur.landingPages) {
+            await upsertFirestoreDoc(
+              doc(db, 'tenants', tenantId, 'landingPages', l.id),
+              sanitizeLandingPageForFirestore(l, tenantId, uid),
+              uid,
+              `tenants/${tenantId}/landingPages/${l.id}`
+            );
+          }
+          for (const t of cur.testimonials) {
+            await upsertFirestoreDoc(
+              doc(db, 'tenants', tenantId, 'testimonials', t.id),
+              sanitizeTestimonialForFirestore(t, tenantId, uid),
+              uid,
+              `tenants/${tenantId}/testimonials/${t.id}`
+            );
+          }
+        } else {
+          firestoreTenantExistsRef.current = true;
+          const fsMs = parseMs((snap.data() as Record<string, unknown>).updatedAt);
+          if (serverUpdatedAtMsRef.current > fsMs + 2000) {
+            await syncWorkspaceToFirestore();
+          }
         }
       } catch (err) {
         console.warn('Seed tenant doc skipped:', err);
       }
     },
-    [tenantId, config]
+    [tenantId, upsertFirestoreDoc, syncWorkspaceToFirestore]
   );
 
   const fetchWithTimeout = useCallback(
@@ -757,194 +1286,305 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
 
   const saveConfig = useCallback(
     async (next: Partial<TenantSiteConfig>) => {
-      const updated: TenantSiteConfig = {
-        ...config,
-        ...next,
-        tenantId,
-        ownerUid: firebaseUser?.uid || config.ownerUid,
-        updatedAt: new Date().toISOString(),
-      };
+      const prevConfig = latestStateRef.current.config;
+      const updated: TenantSiteConfig = normalizeConfig(
+        {
+          ...prevConfig,
+          ...next,
+          tenantId,
+          ownerUid: firebaseUser?.uid || prevConfig.ownerUid,
+          updatedAt: new Date().toISOString(),
+        },
+        tenantId
+      );
       setConfig(updated);
-      await syncServerBundle(adminToken, { config: updated });
+      setIsDark(Boolean(updated.darkModeDefault));
+      try {
+        await syncServerBundle(adminToken, { config: updated });
 
-      if (firebaseSyncActive && firebaseUser) {
-        const pathStr = `tenants/${tenantId}`;
-        try {
-          await setDoc(doc(db, 'tenants', tenantId), {
-            ...updated,
-            ownerUid: firebaseUser.uid,
-            createdAt: config.createdAt || serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          const pathStr = `tenants/${tenantId}`;
+          const tenantRef = doc(db, 'tenants', tenantId);
+          await upsertFirestoreDoc(
+            tenantRef,
+            sanitizeConfigForFirestore(updated, tenantId, firebaseUser.uid),
+            firebaseUser.uid,
+            pathStr
+          );
+          firestoreTenantExistsRef.current = true;
+          firestoreUpdatedAtMsRef.current = Date.now();
         }
+      } catch (err) {
+        setConfig(prevConfig);
+        setIsDark(Boolean(prevConfig.darkModeDefault));
+        throw err;
       }
     },
-    [config, tenantId, firebaseUser, adminToken, firebaseSyncActive, syncServerBundle]
+    [tenantId, firebaseUser, adminToken, firebaseSyncActive, syncServerBundle, upsertFirestoreDoc]
   );
 
   const saveProperty = useCallback(
     async (prop: Property) => {
+      const prevList = latestStateRef.current.properties;
       const now = new Date().toISOString();
       const ownerUid = firebaseUser?.uid || prop.ownerUid || config.ownerUid;
       const clean: Property = {
         ...prop,
         tenantId,
         ownerUid,
+        slug: normalizeSlug(prop.slug || prop.title, 'imovel'),
         createdAt: prop.createdAt || now,
         updatedAt: now,
       };
-      const exists = properties.some((p) => p.id === clean.id);
+      const exists = prevList.some((p) => p.id === clean.id);
       const nextList = exists
-        ? properties.map((p) => (p.id === clean.id ? clean : p))
-        : [clean, ...properties];
+        ? prevList.map((p) => (p.id === clean.id ? clean : p))
+        : [clean, ...prevList];
       setProperties(nextList);
-      await syncServerBundle(adminToken, { properties: nextList });
 
-      if (firebaseSyncActive && firebaseUser) {
-        const pathStr = `tenants/${tenantId}/properties/${clean.id}`;
-        try {
-          await setDoc(doc(db, 'tenants', tenantId, 'properties', clean.id), {
-            ...clean,
-            ownerUid: firebaseUser.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, pathStr);
+      try {
+        await syncServerBundle(adminToken, { properties: nextList });
+
+        if (firebaseSyncActive && firebaseUser) {
+          await ensureFirestoreTenantSeeded(firebaseUser.uid);
+          const pathStr = `tenants/${tenantId}/properties/${clean.id}`;
+          await upsertFirestoreDoc(
+            doc(db, 'tenants', tenantId, 'properties', clean.id),
+            sanitizePropertyForFirestore(clean, tenantId, firebaseUser.uid),
+            firebaseUser.uid,
+            pathStr
+          );
+          await touchFirestoreTenantUpdatedAt(firebaseUser.uid);
+          firestoreUpdatedAtMsRef.current = Date.now();
         }
+      } catch (err) {
+        setProperties(prevList);
+        throw err;
       }
     },
-    [properties, tenantId, firebaseUser, config.ownerUid, adminToken, firebaseSyncActive, syncServerBundle]
+    [
+      tenantId,
+      firebaseUser,
+      config.ownerUid,
+      adminToken,
+      firebaseSyncActive,
+      syncServerBundle,
+      ensureFirestoreTenantSeeded,
+      upsertFirestoreDoc,
+      touchFirestoreTenantUpdatedAt,
+    ]
   );
 
   const deleteProperty = useCallback(
     async (id: string) => {
-      const nextList = properties.filter((p) => p.id !== id);
+      const prevList = latestStateRef.current.properties;
+      const nextList = prevList.filter((p) => p.id !== id);
       setProperties(nextList);
-      await syncServerBundle(adminToken, { properties: nextList });
+      try {
+        await syncServerBundle(adminToken, { properties: nextList });
 
-      if (firebaseSyncActive) {
-        const pathStr = `tenants/${tenantId}/properties/${id}`;
-        try {
-          await deleteDoc(doc(db, 'tenants', tenantId, 'properties', id));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          await ensureFirestoreTenantSeeded(firebaseUser.uid);
+          const pathStr = `tenants/${tenantId}/properties/${id}`;
+          try {
+            await deleteDoc(doc(db, 'tenants', tenantId, 'properties', id));
+            await touchFirestoreTenantUpdatedAt(firebaseUser.uid);
+            firestoreUpdatedAtMsRef.current = Date.now();
+          } catch (err) {
+            handleFirestoreError(err, OperationType.DELETE, pathStr);
+          }
         }
+      } catch (err) {
+        setProperties(prevList);
+        throw err;
       }
     },
-    [properties, tenantId, adminToken, firebaseSyncActive, syncServerBundle]
+    [
+      tenantId,
+      adminToken,
+      firebaseSyncActive,
+      firebaseUser,
+      syncServerBundle,
+      ensureFirestoreTenantSeeded,
+      touchFirestoreTenantUpdatedAt,
+    ]
   );
 
   const saveDevelopment = useCallback(
     async (dev: Development) => {
+      const prevList = latestStateRef.current.developments;
       const now = new Date().toISOString();
       const ownerUid = firebaseUser?.uid || dev.ownerUid || config.ownerUid;
       const clean: Development = {
         ...dev,
         tenantId,
         ownerUid,
+        slug: normalizeSlug(dev.slug || dev.name, 'emp'),
         createdAt: dev.createdAt || now,
         updatedAt: now,
       };
-      const exists = developments.some((d) => d.id === clean.id);
+      const exists = prevList.some((d) => d.id === clean.id);
       const nextList = exists
-        ? developments.map((d) => (d.id === clean.id ? clean : d))
-        : [clean, ...developments];
+        ? prevList.map((d) => (d.id === clean.id ? clean : d))
+        : [clean, ...prevList];
       setDevelopments(nextList);
-      await syncServerBundle(adminToken, { developments: nextList });
+      try {
+        await syncServerBundle(adminToken, { developments: nextList });
 
-      if (firebaseSyncActive && firebaseUser) {
-        const pathStr = `tenants/${tenantId}/developments/${clean.id}`;
-        try {
-          await setDoc(doc(db, 'tenants', tenantId, 'developments', clean.id), {
-            ...clean,
-            ownerUid: firebaseUser.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          await ensureFirestoreTenantSeeded(firebaseUser.uid);
+          const pathStr = `tenants/${tenantId}/developments/${clean.id}`;
+          await upsertFirestoreDoc(
+            doc(db, 'tenants', tenantId, 'developments', clean.id),
+            sanitizeDevelopmentForFirestore(clean, tenantId, firebaseUser.uid),
+            firebaseUser.uid,
+            pathStr
+          );
+          await touchFirestoreTenantUpdatedAt(firebaseUser.uid);
+          firestoreUpdatedAtMsRef.current = Date.now();
         }
+      } catch (err) {
+        setDevelopments(prevList);
+        throw err;
       }
     },
-    [developments, tenantId, firebaseUser, config.ownerUid, adminToken, firebaseSyncActive, syncServerBundle]
+    [
+      tenantId,
+      firebaseUser,
+      config.ownerUid,
+      adminToken,
+      firebaseSyncActive,
+      syncServerBundle,
+      ensureFirestoreTenantSeeded,
+      upsertFirestoreDoc,
+      touchFirestoreTenantUpdatedAt,
+    ]
   );
 
   const deleteDevelopment = useCallback(
     async (id: string) => {
-      const nextList = developments.filter((d) => d.id !== id);
+      const prevList = latestStateRef.current.developments;
+      const nextList = prevList.filter((d) => d.id !== id);
       setDevelopments(nextList);
-      await syncServerBundle(adminToken, { developments: nextList });
+      try {
+        await syncServerBundle(adminToken, { developments: nextList });
 
-      if (firebaseSyncActive) {
-        const pathStr = `tenants/${tenantId}/developments/${id}`;
-        try {
-          await deleteDoc(doc(db, 'tenants', tenantId, 'developments', id));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          await ensureFirestoreTenantSeeded(firebaseUser.uid);
+          const pathStr = `tenants/${tenantId}/developments/${id}`;
+          try {
+            await deleteDoc(doc(db, 'tenants', tenantId, 'developments', id));
+            await touchFirestoreTenantUpdatedAt(firebaseUser.uid);
+            firestoreUpdatedAtMsRef.current = Date.now();
+          } catch (err) {
+            handleFirestoreError(err, OperationType.DELETE, pathStr);
+          }
         }
+      } catch (err) {
+        setDevelopments(prevList);
+        throw err;
       }
     },
-    [developments, tenantId, adminToken, firebaseSyncActive, syncServerBundle]
+    [
+      tenantId,
+      adminToken,
+      firebaseSyncActive,
+      firebaseUser,
+      syncServerBundle,
+      ensureFirestoreTenantSeeded,
+      touchFirestoreTenantUpdatedAt,
+    ]
   );
 
   const saveLandingPage = useCallback(
     async (lp: LandingPage) => {
+      const prevList = latestStateRef.current.landingPages;
       const now = new Date().toISOString();
       const ownerUid = firebaseUser?.uid || lp.ownerUid || config.ownerUid;
       const clean: LandingPage = {
         ...lp,
         tenantId,
         ownerUid,
+        slug: normalizeSlug(lp.slug || lp.title, 'lp'),
         createdAt: lp.createdAt || now,
         updatedAt: now,
       };
-      const exists = landingPages.some((l) => l.id === clean.id);
+      const exists = prevList.some((l) => l.id === clean.id);
       const nextList = exists
-        ? landingPages.map((l) => (l.id === clean.id ? clean : l))
-        : [clean, ...landingPages];
+        ? prevList.map((l) => (l.id === clean.id ? clean : l))
+        : [clean, ...prevList];
       setLandingPages(nextList);
-      await syncServerBundle(adminToken, { landingPages: nextList });
+      try {
+        await syncServerBundle(adminToken, { landingPages: nextList });
 
-      if (firebaseSyncActive && firebaseUser) {
-        const pathStr = `tenants/${tenantId}/landingPages/${clean.id}`;
-        try {
-          await setDoc(doc(db, 'tenants', tenantId, 'landingPages', clean.id), {
-            ...clean,
-            ownerUid: firebaseUser.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          await ensureFirestoreTenantSeeded(firebaseUser.uid);
+          const pathStr = `tenants/${tenantId}/landingPages/${clean.id}`;
+          await upsertFirestoreDoc(
+            doc(db, 'tenants', tenantId, 'landingPages', clean.id),
+            sanitizeLandingPageForFirestore(clean, tenantId, firebaseUser.uid),
+            firebaseUser.uid,
+            pathStr
+          );
+          await touchFirestoreTenantUpdatedAt(firebaseUser.uid);
+          firestoreUpdatedAtMsRef.current = Date.now();
         }
+      } catch (err) {
+        setLandingPages(prevList);
+        throw err;
       }
     },
-    [landingPages, tenantId, firebaseUser, config.ownerUid, adminToken, firebaseSyncActive, syncServerBundle]
+    [
+      tenantId,
+      firebaseUser,
+      config.ownerUid,
+      adminToken,
+      firebaseSyncActive,
+      syncServerBundle,
+      ensureFirestoreTenantSeeded,
+      upsertFirestoreDoc,
+      touchFirestoreTenantUpdatedAt,
+    ]
   );
 
   const deleteLandingPage = useCallback(
     async (id: string) => {
-      const nextList = landingPages.filter((l) => l.id !== id);
+      const prevList = latestStateRef.current.landingPages;
+      const nextList = prevList.filter((l) => l.id !== id);
       setLandingPages(nextList);
-      await syncServerBundle(adminToken, { landingPages: nextList });
+      try {
+        await syncServerBundle(adminToken, { landingPages: nextList });
 
-      if (firebaseSyncActive) {
-        const pathStr = `tenants/${tenantId}/landingPages/${id}`;
-        try {
-          await deleteDoc(doc(db, 'tenants', tenantId, 'landingPages', id));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          await ensureFirestoreTenantSeeded(firebaseUser.uid);
+          const pathStr = `tenants/${tenantId}/landingPages/${id}`;
+          try {
+            await deleteDoc(doc(db, 'tenants', tenantId, 'landingPages', id));
+            await touchFirestoreTenantUpdatedAt(firebaseUser.uid);
+            firestoreUpdatedAtMsRef.current = Date.now();
+          } catch (err) {
+            handleFirestoreError(err, OperationType.DELETE, pathStr);
+          }
         }
+      } catch (err) {
+        setLandingPages(prevList);
+        throw err;
       }
     },
-    [landingPages, tenantId, adminToken, firebaseSyncActive, syncServerBundle]
+    [
+      tenantId,
+      adminToken,
+      firebaseSyncActive,
+      firebaseUser,
+      syncServerBundle,
+      ensureFirestoreTenantSeeded,
+      touchFirestoreTenantUpdatedAt,
+    ]
   );
 
   const saveTestimonial = useCallback(
     async (t: Testimonial) => {
+      const prevList = latestStateRef.current.testimonials;
       const now = new Date().toISOString();
       const ownerUid = firebaseUser?.uid || t.ownerUid || config.ownerUid;
       const clean: Testimonial = {
@@ -954,46 +1594,77 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
         createdAt: t.createdAt || now,
         updatedAt: now,
       };
-      const exists = testimonials.some((item) => item.id === clean.id);
+      const exists = prevList.some((item) => item.id === clean.id);
       const nextList = exists
-        ? testimonials.map((item) => (item.id === clean.id ? clean : item))
-        : [clean, ...testimonials];
+        ? prevList.map((item) => (item.id === clean.id ? clean : item))
+        : [clean, ...prevList];
       setTestimonials(nextList);
-      await syncServerBundle(adminToken, { testimonials: nextList });
+      try {
+        await syncServerBundle(adminToken, { testimonials: nextList });
 
-      if (firebaseSyncActive && firebaseUser) {
-        const pathStr = `tenants/${tenantId}/testimonials/${clean.id}`;
-        try {
-          await setDoc(doc(db, 'tenants', tenantId, 'testimonials', clean.id), {
-            ...clean,
-            ownerUid: firebaseUser.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          await ensureFirestoreTenantSeeded(firebaseUser.uid);
+          const pathStr = `tenants/${tenantId}/testimonials/${clean.id}`;
+          await upsertFirestoreDoc(
+            doc(db, 'tenants', tenantId, 'testimonials', clean.id),
+            sanitizeTestimonialForFirestore(clean, tenantId, firebaseUser.uid),
+            firebaseUser.uid,
+            pathStr
+          );
+          await touchFirestoreTenantUpdatedAt(firebaseUser.uid);
+          firestoreUpdatedAtMsRef.current = Date.now();
         }
+      } catch (err) {
+        setTestimonials(prevList);
+        throw err;
       }
     },
-    [testimonials, tenantId, firebaseUser, config.ownerUid, adminToken, firebaseSyncActive, syncServerBundle]
+    [
+      tenantId,
+      firebaseUser,
+      config.ownerUid,
+      adminToken,
+      firebaseSyncActive,
+      syncServerBundle,
+      ensureFirestoreTenantSeeded,
+      upsertFirestoreDoc,
+      touchFirestoreTenantUpdatedAt,
+    ]
   );
 
   const deleteTestimonial = useCallback(
     async (id: string) => {
-      const nextList = testimonials.filter((t) => t.id !== id);
+      const prevList = latestStateRef.current.testimonials;
+      const nextList = prevList.filter((t) => t.id !== id);
       setTestimonials(nextList);
-      await syncServerBundle(adminToken, { testimonials: nextList });
+      try {
+        await syncServerBundle(adminToken, { testimonials: nextList });
 
-      if (firebaseSyncActive) {
-        const pathStr = `tenants/${tenantId}/testimonials/${id}`;
-        try {
-          await deleteDoc(doc(db, 'tenants', tenantId, 'testimonials', id));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          await ensureFirestoreTenantSeeded(firebaseUser.uid);
+          const pathStr = `tenants/${tenantId}/testimonials/${id}`;
+          try {
+            await deleteDoc(doc(db, 'tenants', tenantId, 'testimonials', id));
+            await touchFirestoreTenantUpdatedAt(firebaseUser.uid);
+            firestoreUpdatedAtMsRef.current = Date.now();
+          } catch (err) {
+            handleFirestoreError(err, OperationType.DELETE, pathStr);
+          }
         }
+      } catch (err) {
+        setTestimonials(prevList);
+        throw err;
       }
     },
-    [testimonials, tenantId, adminToken, firebaseSyncActive, syncServerBundle]
+    [
+      tenantId,
+      adminToken,
+      firebaseSyncActive,
+      firebaseUser,
+      syncServerBundle,
+      ensureFirestoreTenantSeeded,
+      touchFirestoreTenantUpdatedAt,
+    ]
   );
 
   const submitPublicLead = useCallback(
@@ -1072,47 +1743,76 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
 
   const updateLeadStatus = useCallback(
     async (id: string, status: LeadStatus) => {
-      const nextLeads = leads.map((l) =>
+      const prevLeads = latestStateRef.current.leads;
+      const nextLeads = prevLeads.map((l) =>
         l.id === id ? { ...l, status, updatedAt: new Date().toISOString() } : l
       );
       setLeads(nextLeads);
-      await syncServerBundle(adminToken, { leads: nextLeads });
+      try {
+        await syncServerBundle(adminToken, { leads: nextLeads });
 
-      if (firebaseSyncActive) {
-        const pathStr = `tenants/${tenantId}/leads/${id}`;
-        try {
-          const target = nextLeads.find((l) => l.id === id);
-          if (target) {
-            await setDoc(
-              doc(db, 'tenants', tenantId, 'leads', id),
-              { status, updatedAt: serverTimestamp() },
-              { merge: true }
-            );
+        if (firebaseSyncActive && firebaseUser) {
+          const pathStr = `tenants/${tenantId}/leads/${id}`;
+          try {
+            const leadRef = doc(db, 'tenants', tenantId, 'leads', id);
+            const snap = await getDoc(leadRef);
+            if (snap.exists()) {
+              await updateDoc(leadRef, { status, updatedAt: serverTimestamp() });
+            } else {
+              const target = nextLeads.find((l) => l.id === id);
+              if (target) {
+                await setDoc(leadRef, {
+                  id: target.id,
+                  tenantId,
+                  tenantOwnerUid: config.ownerUid || firebaseUser.uid,
+                  name: clampStr(target.name, 120) || 'Contato',
+                  phone: clampStr(target.phone, 40) || '000000',
+                  email: clampStr(target.email, 140),
+                  message: clampStr(target.message, 2000),
+                  source: clampStr(target.source, 80),
+                  propertyId: clampStr(target.propertyId, 128),
+                  propertyTitle: clampStr(target.propertyTitle, 180),
+                  status,
+                  lgpdConsent: true,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, pathStr);
           }
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, pathStr);
         }
+      } catch (err) {
+        setLeads(prevLeads);
+        throw err;
       }
     },
-    [leads, tenantId, adminToken, firebaseSyncActive, syncServerBundle]
+    [tenantId, adminToken, firebaseSyncActive, firebaseUser, config.ownerUid, syncServerBundle]
   );
 
   const deleteLead = useCallback(
     async (id: string) => {
-      const nextLeads = leads.filter((l) => l.id !== id);
+      const prevLeads = latestStateRef.current.leads;
+      const nextLeads = prevLeads.filter((l) => l.id !== id);
       setLeads(nextLeads);
-      await syncServerBundle(adminToken, { leads: nextLeads });
+      try {
+        await syncServerBundle(adminToken, { leads: nextLeads });
 
-      if (firebaseSyncActive) {
-        const pathStr = `tenants/${tenantId}/leads/${id}`;
-        try {
-          await deleteDoc(doc(db, 'tenants', tenantId, 'leads', id));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, pathStr);
+        if (firebaseSyncActive && firebaseUser) {
+          const pathStr = `tenants/${tenantId}/leads/${id}`;
+          try {
+            await deleteDoc(doc(db, 'tenants', tenantId, 'leads', id));
+          } catch (err) {
+            handleFirestoreError(err, OperationType.DELETE, pathStr);
+          }
         }
+      } catch (err) {
+        setLeads(prevLeads);
+        throw err;
       }
     },
-    [leads, tenantId, adminToken, firebaseSyncActive, syncServerBundle]
+    [tenantId, adminToken, firebaseSyncActive, firebaseUser, syncServerBundle]
   );
 
   const createNewTenantWorkspace = useCallback(
@@ -1239,67 +1939,101 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
 
       const nextTid = String(data.activeTenantId || tenantId);
       const b = data.restoredBundle || {};
-      const nextConfig = normalizeConfig(b.config, nextTid);
-      const nextProperties: Property[] = Array.isArray(b.properties) ? b.properties : [];
-      const nextDevelopments: Development[] = Array.isArray(b.developments) ? b.developments : [];
-      const nextLandingPages: LandingPage[] = Array.isArray(b.landingPages) ? b.landingPages : [];
-      const nextTestimonials: Testimonial[] = Array.isArray(b.testimonials) ? b.testimonials : [];
+      const nextConfig = normalizeConfig(
+        { ...b.config, updatedAt: new Date().toISOString() },
+        nextTid
+      );
+      const nextProperties: Property[] = (Array.isArray(b.properties) ? b.properties : []).map(
+        (p: Property) => ({
+          ...p,
+          tenantId: nextTid,
+          slug: normalizeSlug(p.slug || p.title, 'imovel'),
+        })
+      );
+      const nextDevelopments: Development[] = (
+        Array.isArray(b.developments) ? b.developments : []
+      ).map((d: Development) => ({
+        ...d,
+        tenantId: nextTid,
+        slug: normalizeSlug(d.slug || d.name, 'emp'),
+      }));
+      const nextLandingPages: LandingPage[] = (
+        Array.isArray(b.landingPages) ? b.landingPages : []
+      ).map((lp: LandingPage) => ({
+        ...lp,
+        tenantId: nextTid,
+        slug: normalizeSlug(lp.slug || lp.title, 'lp'),
+      }));
+      const nextTestimonials: Testimonial[] = (
+        Array.isArray(b.testimonials) ? b.testimonials : []
+      ).map((t: Testimonial) => ({
+        ...t,
+        tenantId: nextTid,
+      }));
       const nextLeads: Lead[] = Array.isArray(b.leads) ? b.leads : [];
 
       setTenantId(nextTid);
       setConfig(nextConfig);
+      setIsDark(Boolean(nextConfig.darkModeDefault));
       setProperties(nextProperties);
       setDevelopments(nextDevelopments);
       setLandingPages(nextLandingPages);
       setTestimonials(nextTestimonials);
       setLeads(nextLeads);
+      serverUpdatedAtMsRef.current = Date.now();
 
       let firestoreSynced = false;
       if (firebaseSyncActive && firebaseUser) {
         try {
-          await setDoc(doc(db, 'tenants', nextTid), {
-            ...nextConfig,
-            tenantId: nextTid,
-            ownerUid: firebaseUser.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          for (const p of nextProperties) {
-            await setDoc(doc(db, 'tenants', nextTid, 'properties', p.id), {
-              ...p,
-              tenantId: nextTid,
-              ownerUid: firebaseUser.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          for (const d of nextDevelopments) {
-            await setDoc(doc(db, 'tenants', nextTid, 'developments', d.id), {
-              ...d,
-              tenantId: nextTid,
-              ownerUid: firebaseUser.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          for (const lp of nextLandingPages) {
-            await setDoc(doc(db, 'tenants', nextTid, 'landingPages', lp.id), {
-              ...lp,
-              tenantId: nextTid,
-              ownerUid: firebaseUser.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          for (const t of nextTestimonials) {
-            await setDoc(doc(db, 'tenants', nextTid, 'testimonials', t.id), {
-              ...t,
-              tenantId: nextTid,
-              ownerUid: firebaseUser.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
+          const uid = firebaseUser.uid;
+          const isSuperAdmin = firebaseUser.email === 'jonasweb2rj@gmail.com';
+          await upsertFirestoreDoc(
+            doc(db, 'tenants', nextTid),
+            sanitizeConfigForFirestore(nextConfig, nextTid, uid),
+            uid,
+            `tenants/${nextTid}`
+          );
+          firestoreTenantExistsRef.current = true;
+
+          const syncImportedCol = async <T extends { id: string }>(
+            colName: string,
+            items: T[],
+            sanitizer: (item: T, owner: string) => Record<string, unknown>
+          ) => {
+            const colRef = collection(db, 'tenants', nextTid, colName);
+            const existingDocs = await getDocs(
+              isSuperAdmin ? colRef : query(colRef, where('ownerUid', '==', uid))
+            );
+            const targetIds = new Set(items.map((i) => i.id));
+            for (const d of existingDocs.docs) {
+              if (!targetIds.has(d.id)) {
+                await deleteDoc(doc(db, 'tenants', nextTid, colName, d.id));
+              }
+            }
+            for (const item of items) {
+              await upsertFirestoreDoc(
+                doc(db, 'tenants', nextTid, colName, item.id),
+                sanitizer(item, uid),
+                uid,
+                `tenants/${nextTid}/${colName}/${item.id}`
+              );
+            }
+          };
+
+          await syncImportedCol('properties', nextProperties, (p, o) =>
+            sanitizePropertyForFirestore(p, nextTid, o)
+          );
+          await syncImportedCol('developments', nextDevelopments, (d, o) =>
+            sanitizeDevelopmentForFirestore(d, nextTid, o)
+          );
+          await syncImportedCol('landingPages', nextLandingPages, (lp, o) =>
+            sanitizeLandingPageForFirestore(lp, nextTid, o)
+          );
+          await syncImportedCol('testimonials', nextTestimonials, (t, o) =>
+            sanitizeTestimonialForFirestore(t, nextTid, o)
+          );
+
+          firestoreUpdatedAtMsRef.current = Date.now();
           firestoreSynced = true;
         } catch (err) {
           console.warn('Firestore sync partial after import:', err);
@@ -1366,6 +2100,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       updateLeadStatus,
       deleteLead,
       createNewTenantWorkspace,
+      syncWorkspaceToFirestore,
       exportFullBackup,
       importFullBackup,
     }),
@@ -1404,6 +2139,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       updateLeadStatus,
       deleteLead,
       createNewTenantWorkspace,
+      syncWorkspaceToFirestore,
       exportFullBackup,
       importFullBackup,
     ]

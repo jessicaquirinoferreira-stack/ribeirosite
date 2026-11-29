@@ -23,10 +23,16 @@ export function AdminSettingsTab({
   onSave,
 }: AdminSettingsTabProps) {
   const [newDiff, setNewDiff] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSave();
+    setSaving(true);
+    try {
+      await onSave();
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -46,9 +52,10 @@ export function AdminSettingsTab({
 
         <button
           type="submit"
-          className="px-6 py-2.5 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] whitespace-nowrap"
+          disabled={saving || uploadingImage}
+          className="px-6 py-2.5 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] whitespace-nowrap disabled:opacity-60"
         >
-          Salvar & Publicar Tudo
+          {saving ? 'Salvando no banco...' : 'Salvar & Publicar Tudo'}
         </button>
       </div>
 
@@ -143,7 +150,7 @@ export function AdminSettingsTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label className="block text-xs text-[var(--text-secondary)] mb-1">
               Endereço / Escritório
@@ -169,6 +176,20 @@ export function AdminSettingsTab({
           </div>
           <div>
             <label className="block text-xs text-[var(--text-secondary)] mb-1">
+              Instagram (@usuario)
+            </label>
+            <input
+              type="text"
+              value={configDraft.instagramHandle ?? ''}
+              onChange={(e) =>
+                setConfigDraft({ ...configDraft, instagramHandle: e.target.value })
+              }
+              placeholder="@ribeiro.corretorimoveis"
+              className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-[var(--text-secondary)] mb-1">
               Instagram URL
             </label>
             <input
@@ -178,6 +199,19 @@ export function AdminSettingsTab({
               className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
             />
           </div>
+        </div>
+
+        <div>
+          <label className="block text-xs text-[var(--text-secondary)] mb-1">
+            Subtítulo / Assinatura da Marca (Tagline)
+          </label>
+          <input
+            type="text"
+            value={configDraft.tagline ?? ''}
+            onChange={(e) => setConfigDraft({ ...configDraft, tagline: e.target.value })}
+            placeholder="Ex: Consultoria Imobiliária de Alto Padrão"
+            className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+          />
         </div>
 
         <div>
@@ -278,6 +312,9 @@ export function AdminSettingsTab({
             />
           </label>
         </div>
+        <p className="text-[11px] text-[var(--text-secondary)]">
+          Em modo fotografia, as fotos dos imóveis cadastrados e publicados passam automaticamente no fundo do banner com transição cinematográfica (a URL acima atua como reserva caso não haja imóveis publicados).
+        </p>
 
         {/* Broker Photo & Logo with previews */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
@@ -537,13 +574,26 @@ export function AdminSettingsTab({
             />
           </div>
         </div>
+        <div className="pt-2">
+          <label className="inline-flex items-center gap-2.5 text-xs text-[var(--text-primary)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={Boolean(configDraft.darkModeDefault)}
+              onChange={(e) =>
+                setConfigDraft({ ...configDraft, darkModeDefault: e.target.checked })
+              }
+            />
+            Ativar Modo Escuro como tema padrão do site público
+          </label>
+        </div>
       </div>
 
       <button
         type="submit"
-        className="px-6 py-3 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)]"
+        disabled={saving || uploadingImage}
+        className="px-6 py-3 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] disabled:opacity-60"
       >
-        Salvar & Publicar Alterações no Site
+        {saving ? 'Salvando alterações no banco...' : 'Salvar & Publicar Alterações no Site'}
       </button>
     </form>
   );

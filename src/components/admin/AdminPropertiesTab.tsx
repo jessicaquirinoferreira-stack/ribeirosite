@@ -33,14 +33,15 @@ interface AdminPropertiesTabProps {
 }
 
 function slugify(str: string): string {
-  return (
-    str
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || `imovel-${Date.now()}`
-  );
+  const base = str
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (base.length >= 3) return base.slice(0, 140);
+  if (base.length > 0) return `${base}-${Date.now().toString().slice(-4)}`;
+  return `imovel-${Date.now()}`;
 }
 
 export function AdminPropertiesTab({
@@ -56,6 +57,9 @@ export function AdminPropertiesTab({
   onNotify,
 }: AdminPropertiesTabProps) {
   const [editing, setEditing] = useState<Property | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'todos' | PropertyStatus>('todos');
   const [purposeFilter, setPurposeFilter] = useState<'todos' | PropertyPurpose>('todos');
@@ -110,36 +114,91 @@ export function AdminPropertiesTab({
   };
 
   const handleDuplicate = async (prop: Property) => {
-    const copy: Property = {
-      ...prop,
-      id: `prop-${Date.now()}`,
-      title: `${prop.title} (Cópia)`,
-      slug: `${prop.slug}-copia-${Date.now().toString().slice(-4)}`,
-      status: 'rascunho',
-      isDemoTemplate: false,
-    };
-    await onSaveProperty(copy);
-    onNotify('Imóvel duplicado como rascunho.');
+    setBusyId(prop.id);
+    try {
+      const copy: Property = {
+        ...prop,
+        id: `prop-${Date.now()}`,
+        title: `${prop.title} (Cópia)`,
+        slug: slugify(`${prop.slug || prop.title}-copia-${Date.now().toString().slice(-4)}`),
+        status: 'rascunho',
+        isDemoTemplate: false,
+      };
+      await onSaveProperty(copy);
+      onNotify('Imóvel duplicado como rascunho e salvo no banco.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao duplicar imóvel.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleTogglePublish = async (prop: Property) => {
+    setBusyId(prop.id);
+    try {
+      const nextStatus: PropertyStatus =
+        prop.status === 'publicado' ? 'rascunho' : 'publicado';
+      await onSaveProperty({
+        ...prop,
+        status: nextStatus,
+        isDemoTemplate: false,
+      });
+      onNotify(
+        nextStatus === 'publicado'
+          ? 'Imóvel publicado permanentemente no site.'
+          : 'Imóvel pausado (movido para rascunho) no banco e no site.'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao alterar status do imóvel.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteConfirmed = async (id: string) => {
+    setBusyId(id);
+    try {
+      await onDeleteProperty(id);
+      if (editing?.id === id) setEditing(null);
+      setConfirmDeleteId(null);
+      onNotify('Imóvel removido permanentemente do site e do banco de dados.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao remover imóvel.');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editing || !editing.title.trim()) return;
+    if (!editing) return;
+    if (editing.title.trim().length < 3) {
+      onNotify('Informe um título com pelo menos 3 caracteres.');
+      return;
+    }
     const cleanGallery = (editing.gallery || []).filter(Boolean);
     const cover =
       (editing.coverImage || '').trim() ||
       cleanGallery[0] ||
       '/src/assets/images/hero_luxury_villa_1795883437882.jpg';
 
-    await onSaveProperty({
-      ...editing,
-      slug: (editing.slug || '').trim() || slugify(editing.title),
-      coverImage: cover,
-      gallery: cleanGallery.includes(cover) ? cleanGallery : [cover, ...cleanGallery],
-      isDemoTemplate: false,
-    });
-    setEditing(null);
-    onNotify('Imóvel salvo e sincronizado.');
+    setSaving(true);
+    try {
+      await onSaveProperty({
+        ...editing,
+        title: editing.title.trim(),
+        slug: slugify((editing.slug || '').trim() || editing.title),
+        coverImage: cover,
+        gallery: cleanGallery.includes(cover) ? cleanGallery : [cover, ...cleanGallery],
+        isDemoTemplate: false,
+      });
+      setEditing(null);
+      onNotify('Imóvel salvo e sincronizado permanentemente no banco e no site.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Não foi possível salvar o imóvel.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const moveGalleryItem = (index: number, dir: -1 | 1) => {
@@ -208,6 +267,7 @@ export function AdminPropertiesTab({
               <input
                 type="text"
                 required
+                minLength={3}
                 value={editing.title}
                 onChange={(e) => setEditing({ ...editing, title: e.target.value })}
                 className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
@@ -220,7 +280,16 @@ export function AdminPropertiesTab({
               <input
                 type="text"
                 value={editing.slug}
-                onChange={(e) => setEditing({ ...editing, slug: slugify(e.target.value) })}
+                onChange={(e) =>
+                  setEditing({
+                    ...editing,
+                    slug: e.target.value
+                      .toLowerCase()
+                      .normalize('NFD')
+                      .replace(/[\u0300-\u036f]/g, '')
+                      .replace(/[^a-z0-9-]+/g, '-'),
+                  })
+                }
                 placeholder="gerado-automaticamente"
                 className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
               />
@@ -617,14 +686,16 @@ export function AdminPropertiesTab({
           <div className="flex items-center gap-3">
             <button
               type="submit"
-              className="px-6 py-2.5 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)]"
+              disabled={saving || uploadingImage}
+              className="px-6 py-2.5 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] disabled:opacity-60"
             >
-              Salvar Imóvel
+              {saving ? 'Salvando no banco...' : 'Salvar Imóvel'}
             </button>
             <button
               type="button"
+              disabled={saving}
               onClick={() => setEditing(null)}
-              className="px-5 py-2.5 text-xs border border-[var(--border-hairline)]"
+              className="px-5 py-2.5 text-xs border border-[var(--border-hairline)] disabled:opacity-60"
             >
               Cancelar
             </button>
@@ -736,28 +807,29 @@ export function AdminPropertiesTab({
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() =>
-                          onSaveProperty({
-                            ...prop,
-                            status: prop.status === 'publicado' ? 'rascunho' : 'publicado',
-                          })
-                        }
-                        className="px-2.5 py-1 border border-[var(--border-hairline)] hover:border-[var(--accent-color)]"
+                        disabled={busyId === prop.id}
+                        onClick={() => handleTogglePublish(prop)}
+                        className="px-2.5 py-1 border border-[var(--border-hairline)] hover:border-[var(--accent-color)] disabled:opacity-50"
                       >
                         {prop.status === 'publicado' ? 'Pausar' : 'Publicar'}
                       </button>
                       <button
                         type="button"
-                        onClick={() => setEditing(prop)}
-                        className="px-2.5 py-1 border border-[var(--border-hairline)] hover:border-[var(--accent-color)]"
+                        disabled={busyId === prop.id}
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          setEditing(prop);
+                        }}
+                        className="px-2.5 py-1 border border-[var(--border-hairline)] hover:border-[var(--accent-color)] disabled:opacity-50"
                       >
                         Editar
                       </button>
                       <button
                         type="button"
+                        disabled={busyId === prop.id}
                         onClick={() => handleDuplicate(prop)}
                         title="Duplicar imóvel"
-                        className="p-1.5 border border-[var(--border-hairline)] hover:border-[var(--accent-color)]"
+                        className="p-1.5 border border-[var(--border-hairline)] hover:border-[var(--accent-color)] disabled:opacity-50"
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </button>
@@ -769,14 +841,37 @@ export function AdminPropertiesTab({
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteProperty(prop.id)}
-                        aria-label="Excluir imóvel"
-                        className="p-1.5 text-red-600 hover:bg-red-500/10"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmDeleteId === prop.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busyId === prop.id}
+                            onClick={() => handleDeleteConfirmed(prop.id)}
+                            className="px-2 py-1 text-[11px] font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+                          >
+                            {busyId === prop.id ? '...' : 'Confirmar'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === prop.id}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-1 text-[11px] border border-[var(--border-hairline)]"
+                          >
+                            Não
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyId === prop.id}
+                          onClick={() => setConfirmDeleteId(prop.id)}
+                          aria-label="Excluir imóvel"
+                          title="Excluir imóvel permanentemente"
+                          className="p-1.5 text-red-600 hover:bg-red-500/10 disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

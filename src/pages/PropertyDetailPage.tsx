@@ -24,8 +24,9 @@ export function PropertyDetailPage({
   onOpenTour,
   onOpenCinematic,
 }: PropertyDetailPageProps) {
-  const { config, properties } = useTenant();
-  const property = properties.find((p) => p.slug === slug);
+  const { config, properties, publishedProperties, isAdminAuthenticated } = useTenant();
+  const visibleList = isAdminAuthenticated ? properties : publishedProperties;
+  const property = visibleList.find((p) => p.slug === slug);
   const [activePhoto, setActivePhoto] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 

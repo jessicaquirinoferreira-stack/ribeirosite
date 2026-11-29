@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  Cloud,
   Database,
   Download,
   ExternalLink,
@@ -13,6 +14,7 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  Pencil,
   Quote,
   RefreshCw,
   Settings,
@@ -47,14 +49,15 @@ type AdminTab =
   | 'tenants';
 
 function slugify(str: string): string {
-  return (
-    str
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || `item-${Date.now()}`
-  );
+  const base = str
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (base.length >= 3) return base.slice(0, 140);
+  if (base.length > 0) return `${base}-${Date.now().toString().slice(-4)}`;
+  return `item-${Date.now()}`;
 }
 
 const TAB_LABELS: Record<AdminTab, string> = {
@@ -87,6 +90,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     adminToken,
     authMode,
     firebaseSyncActive,
+    loginWithGoogle,
     logout,
     saveConfig,
     saveProperty,
@@ -100,6 +104,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     updateLeadStatus,
     deleteLead,
     createNewTenantWorkspace,
+    syncWorkspaceToFirestore,
     exportFullBackup,
   } = useTenant();
 
@@ -107,7 +112,11 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
   const [saveToast, setSaveToast] = useState('');
+  const [toastIsError, setToastIsError] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [syncingFirestore, setSyncingFirestore] = useState(false);
+  const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   // Settings local draft
   const [configDraft, setConfigDraft] = useState(config);
@@ -116,6 +125,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
   const [newTenantBroker, setNewTenantBroker] = useState('');
 
   // Development draft
+  const [editingDevId, setEditingDevId] = useState<string | null>(null);
   const [devName, setDevName] = useState('');
   const [devStage, setDevStage] = useState<Development['stage']>('Lançamento');
   const [devForecast, setDevForecast] = useState('');
@@ -123,8 +133,11 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     '/src/assets/images/penthouse_living_room_1795883438721.jpg'
   );
   const [devDesc, setDevDesc] = useState('');
+  const [devHighlightsInput, setDevHighlightsInput] = useState('');
+  const [savingDev, setSavingDev] = useState(false);
 
   // Landing Page draft
+  const [editingLpId, setEditingLpId] = useState<string | null>(null);
   const [lpTitle, setLpTitle] = useState('');
   const [lpHeadline, setLpHeadline] = useState('');
   const [lpSub, setLpSub] = useState('');
@@ -133,11 +146,14 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     '/src/assets/images/hero_luxury_villa_1795883437882.jpg'
   );
   const [lpPropertyId, setLpPropertyId] = useState('');
+  const [savingLp, setSavingLp] = useState(false);
 
   // Testimonial draft
+  const [editingTestId, setEditingTestId] = useState<string | null>(null);
   const [testAuthor, setTestAuthor] = useState('');
   const [testContext, setTestContext] = useState('');
   const [testQuote, setTestQuote] = useState('');
+  const [savingTest, setSavingTest] = useState(false);
 
   const [deploymentHealth, setDeploymentHealth] = useState<{
     ok: boolean;
@@ -184,9 +200,61 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     );
   }
 
-  const notify = (msg: string) => {
+  const notify = (msg: string, isError = false) => {
+    const looksLikeError =
+      isError ||
+      /^(erro|falha|não foi possível|sessão expirada|informe|missing|insufficient|permission)/i.test(
+        msg.trim()
+      );
+    setToastIsError(looksLikeError);
     setSaveToast(msg);
-    window.setTimeout(() => setSaveToast(''), 3500);
+    window.setTimeout(() => setSaveToast(''), 4800);
+  };
+
+  const resetDevForm = () => {
+    setEditingDevId(null);
+    setDevName('');
+    setDevStage('Lançamento');
+    setDevForecast('');
+    setDevHeroImage('/src/assets/images/penthouse_living_room_1795883438721.jpg');
+    setDevDesc('');
+    setDevHighlightsInput('');
+  };
+
+  const resetLpForm = () => {
+    setEditingLpId(null);
+    setLpTitle('');
+    setLpHeadline('');
+    setLpSub('');
+    setLpCtaText('Solicitar Dossiê Exclusivo');
+    setLpHeroImage('/src/assets/images/hero_luxury_villa_1795883437882.jpg');
+    setLpPropertyId('');
+  };
+
+  const resetTestForm = () => {
+    setEditingTestId(null);
+    setTestAuthor('');
+    setTestContext('');
+    setTestQuote('');
+  };
+
+  const handleManualFirestoreSync = async () => {
+    setSyncingFirestore(true);
+    try {
+      if (!firebaseSyncActive) {
+        const res = await loginWithGoogle();
+        if (!res.ok) {
+          notify(res.error || 'Não foi possível conectar ao Google Firestore.', true);
+          return;
+        }
+      }
+      await syncWorkspaceToFirestore();
+      notify('Todos os imóveis, empreendimentos e configurações foram sincronizados no Firestore.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Erro ao sincronizar com o Firestore.', true);
+    } finally {
+      setSyncingFirestore(false);
+    }
   };
 
   const prepareUploadDataUrl = async (
@@ -503,13 +571,47 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
         </header>
 
         <main className="flex-1 p-5 sm:p-8 max-w-[1280px] w-full mx-auto space-y-6">
+          <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+              <Cloud
+                className={`w-4 h-4 shrink-0 ${
+                  firebaseSyncActive ? 'text-emerald-600' : 'text-[var(--accent-color)]'
+                }`}
+              />
+              <span>
+                {firebaseSyncActive
+                  ? 'Persistência dupla ativa: Servidor + Firebase Firestore sincronizados permanentemente.'
+                  : 'Salvamento persistente no servidor ativo. Conecte com Google para espelhar também direto no Firestore.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={syncingFirestore}
+              onClick={handleManualFirestoreSync}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium border border-[var(--border-hairline)] hover:border-[var(--accent-color)] whitespace-nowrap disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingFirestore ? 'animate-spin' : ''}`} />
+              {syncingFirestore
+                ? 'Sincronizando...'
+                : firebaseSyncActive
+                ? 'Sincronizar Agora com Firestore'
+                : 'Conectar Google Firestore'}
+            </button>
+          </div>
+
           {authNotice && (
             <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-3.5 text-xs text-[var(--text-secondary)]">
               {authNotice}
             </div>
           )}
           {saveToast && (
-            <div className="border border-emerald-500/35 bg-emerald-500/10 px-5 py-3 text-xs text-emerald-800 dark:text-emerald-300">
+            <div
+              className={`border px-5 py-3 text-xs ${
+                toastIsError
+                  ? 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+              }`}
+            >
               {saveToast}
             </div>
           )}
@@ -547,9 +649,20 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
               {/* Empreendimentos */}
               <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
-                <h2 className="font-display text-2xl font-medium">
-                  Empreendimentos & Lançamentos
-                </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-2xl font-medium">
+                    {editingDevId ? 'Editar Empreendimento' : 'Empreendimentos & Lançamentos'}
+                  </h2>
+                  {editingDevId && (
+                    <button
+                      type="button"
+                      onClick={resetDevForm}
+                      className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline"
+                    >
+                      Cancelar edição
+                    </button>
+                  )}
+                </div>
 
                 <div className="space-y-3">
                   <input
@@ -607,35 +720,80 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                     onChange={(e) => setDevDesc(e.target.value)}
                     className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                   />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!devName.trim()) return;
-                      await saveDevelopment({
-                        id: `dev-${Date.now()}`,
-                        tenantId,
-                        ownerUid: config.ownerUid,
-                        name: devName.trim(),
-                        slug: slugify(devName),
-                        stage: devStage,
-                        deliveryForecast: devForecast.trim(),
-                        description: devDesc.trim(),
-                        heroImage:
-                          devHeroImage.trim() ||
-                          '/src/assets/images/penthouse_living_room_1795883438721.jpg',
-                        gallery: [],
-                        highlights: [],
-                        published: true,
-                      });
-                      setDevName('');
-                      setDevForecast('');
-                      setDevDesc('');
-                      notify('Empreendimento publicado.');
-                    }}
-                    className="px-4 py-2 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)]"
-                  >
-                    Publicar Empreendimento
-                  </button>
+                  <input
+                    type="text"
+                    placeholder="Diferenciais (separados por vírgula, ex: Rooftop, Spa, Portaria 24h)"
+                    value={devHighlightsInput}
+                    onChange={(e) => setDevHighlightsInput(e.target.value)}
+                    className="w-full px-3.5 py-2 text-xs bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={savingDev || uploadingImage}
+                      onClick={async () => {
+                        if (devName.trim().length < 3) {
+                          notify('Informe o nome do empreendimento (mínimo 3 caracteres).', true);
+                          return;
+                        }
+                        const existing = editingDevId
+                          ? developments.find((item) => item.id === editingDevId)
+                          : undefined;
+                        setSavingDev(true);
+                        try {
+                          await saveDevelopment({
+                            id: existing?.id || `dev-${Date.now()}`,
+                            tenantId,
+                            ownerUid: existing?.ownerUid || config.ownerUid,
+                            name: devName.trim(),
+                            slug: existing?.slug || slugify(devName),
+                            stage: devStage,
+                            deliveryForecast: devForecast.trim(),
+                            description: devDesc.trim(),
+                            heroImage:
+                              devHeroImage.trim() ||
+                              '/src/assets/images/penthouse_living_room_1795883438721.jpg',
+                            gallery: existing?.gallery || [],
+                            highlights: devHighlightsInput
+                              .split(',')
+                              .map((h) => h.trim())
+                              .filter(Boolean),
+                            published: existing ? existing.published : true,
+                            createdAt: existing?.createdAt,
+                          });
+                          resetDevForm();
+                          notify(
+                            existing
+                              ? 'Empreendimento atualizado permanentemente.'
+                              : 'Empreendimento publicado permanentemente.'
+                          );
+                        } catch (err) {
+                          notify(
+                            err instanceof Error ? err.message : 'Erro ao salvar empreendimento.',
+                            true
+                          );
+                        } finally {
+                          setSavingDev(false);
+                        }
+                      }}
+                      className="px-4 py-2 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] disabled:opacity-60"
+                    >
+                      {savingDev
+                        ? 'Salvando...'
+                        : editingDevId
+                        ? 'Salvar Alterações'
+                        : 'Publicar Empreendimento'}
+                    </button>
+                    {editingDevId && (
+                      <button
+                        type="button"
+                        onClick={resetDevForm}
+                        className="px-4 py-2 text-xs border border-[var(--border-hairline)]"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] pt-3">
@@ -653,21 +811,98 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                             {d.published ? 'Publicado' : 'Oculto'}
                           </p>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => saveDevelopment({ ...d, published: !d.published })}
-                            className="px-2.5 py-1 text-xs border border-[var(--border-hairline)]"
+                            disabled={busyItemId === d.id}
+                            onClick={async () => {
+                              setBusyItemId(d.id);
+                              try {
+                                await saveDevelopment({ ...d, published: !d.published });
+                                notify(
+                                  d.published
+                                    ? 'Empreendimento ocultado do site.'
+                                    : 'Empreendimento publicado no site.'
+                                );
+                              } catch (err) {
+                                notify(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Erro ao atualizar empreendimento.',
+                                  true
+                                );
+                              } finally {
+                                setBusyItemId(null);
+                              }
+                            }}
+                            className="px-2.5 py-1 text-xs border border-[var(--border-hairline)] disabled:opacity-50"
                           >
                             {d.published ? 'Ocultar' : 'Publicar'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => deleteDevelopment(d.id)}
-                            className="p-1.5 text-red-600"
+                            disabled={busyItemId === d.id}
+                            onClick={() => {
+                              setConfirmDeleteKey(null);
+                              setEditingDevId(d.id);
+                              setDevName(d.name);
+                              setDevStage(d.stage);
+                              setDevForecast(d.deliveryForecast || '');
+                              setDevHeroImage(d.heroImage || '');
+                              setDevDesc(d.description || '');
+                              setDevHighlightsInput((d.highlights || []).join(', '));
+                            }}
+                            title="Editar empreendimento"
+                            className="p-1.5 border border-[var(--border-hairline)] hover:border-[var(--accent-color)]"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Pencil className="w-3.5 h-3.5" />
                           </button>
+                          {confirmDeleteKey === `dev:${d.id}` ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busyItemId === d.id}
+                                onClick={async () => {
+                                  setBusyItemId(d.id);
+                                  try {
+                                    await deleteDevelopment(d.id);
+                                    if (editingDevId === d.id) resetDevForm();
+                                    setConfirmDeleteKey(null);
+                                    notify('Empreendimento removido permanentemente.');
+                                  } catch (err) {
+                                    notify(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Erro ao excluir empreendimento.',
+                                      true
+                                    );
+                                  } finally {
+                                    setBusyItemId(null);
+                                  }
+                                }}
+                                className="px-2 py-1 text-[11px] font-medium bg-red-600 text-white"
+                              >
+                                Confirmar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="px-2 py-1 text-[11px] border border-[var(--border-hairline)]"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busyItemId === d.id}
+                              onClick={() => setConfirmDeleteKey(`dev:${d.id}`)}
+                              aria-label="Excluir empreendimento"
+                              className="p-1.5 text-red-600 disabled:opacity-50"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))
@@ -677,7 +912,20 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
 
               {/* Landing Pages */}
               <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-5">
-                <h2 className="font-display text-2xl font-medium">Landing Pages de Campanha</h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-2xl font-medium">
+                    {editingLpId ? 'Editar Landing Page' : 'Landing Pages de Campanha'}
+                  </h2>
+                  {editingLpId && (
+                    <button
+                      type="button"
+                      onClick={resetLpForm}
+                      className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline"
+                    >
+                      Cancelar edição
+                    </button>
+                  )}
+                </div>
 
                 <div className="space-y-3">
                   <input
@@ -744,35 +992,73 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                       />
                     </label>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!lpTitle.trim() || !lpHeadline.trim()) return;
-                      const lp: LandingPage = {
-                        id: `lp-${Date.now()}`,
-                        tenantId,
-                        ownerUid: config.ownerUid,
-                        title: lpTitle.trim(),
-                        slug: slugify(lpTitle),
-                        headline: lpHeadline.trim(),
-                        subheadline: lpSub.trim(),
-                        ctaText: lpCtaText.trim() || 'Solicitar Dossiê Exclusivo',
-                        heroImage:
-                          lpHeroImage.trim() ||
-                          '/src/assets/images/hero_luxury_villa_1795883437882.jpg',
-                        propertyId: lpPropertyId || properties[0]?.id || '',
-                        published: true,
-                      };
-                      await saveLandingPage(lp);
-                      setLpTitle('');
-                      setLpHeadline('');
-                      setLpSub('');
-                      notify('Landing Page publicada.');
-                    }}
-                    className="px-4 py-2 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)]"
-                  >
-                    Criar e Publicar Landing Page
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={savingLp || uploadingImage}
+                      onClick={async () => {
+                        if (lpTitle.trim().length < 3 || lpHeadline.trim().length < 3) {
+                          notify(
+                            'Preencha título e headline da Landing Page (mínimo 3 caracteres).',
+                            true
+                          );
+                          return;
+                        }
+                        const existing = editingLpId
+                          ? landingPages.find((item) => item.id === editingLpId)
+                          : undefined;
+                        setSavingLp(true);
+                        try {
+                          const lp: LandingPage = {
+                            id: existing?.id || `lp-${Date.now()}`,
+                            tenantId,
+                            ownerUid: existing?.ownerUid || config.ownerUid,
+                            title: lpTitle.trim(),
+                            slug: existing?.slug || slugify(lpTitle),
+                            headline: lpHeadline.trim(),
+                            subheadline: lpSub.trim(),
+                            ctaText: lpCtaText.trim() || 'Solicitar Dossiê Exclusivo',
+                            heroImage:
+                              lpHeroImage.trim() ||
+                              '/src/assets/images/hero_luxury_villa_1795883437882.jpg',
+                            propertyId: lpPropertyId || '',
+                            published: existing ? existing.published : true,
+                            createdAt: existing?.createdAt,
+                          };
+                          await saveLandingPage(lp);
+                          resetLpForm();
+                          notify(
+                            existing
+                              ? 'Landing Page atualizada permanentemente.'
+                              : 'Landing Page publicada permanentemente.'
+                          );
+                        } catch (err) {
+                          notify(
+                            err instanceof Error ? err.message : 'Erro ao salvar Landing Page.',
+                            true
+                          );
+                        } finally {
+                          setSavingLp(false);
+                        }
+                      }}
+                      className="px-4 py-2 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] disabled:opacity-60"
+                    >
+                      {savingLp
+                        ? 'Salvando...'
+                        : editingLpId
+                        ? 'Salvar Alterações'
+                        : 'Criar e Publicar Landing Page'}
+                    </button>
+                    {editingLpId && (
+                      <button
+                        type="button"
+                        onClick={resetLpForm}
+                        className="px-4 py-2 text-xs border border-[var(--border-hairline)]"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] pt-3">
@@ -793,21 +1079,98 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                             /lp/{lp.slug}
                           </button>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => saveLandingPage({ ...lp, published: !lp.published })}
-                            className="px-2.5 py-1 text-xs border border-[var(--border-hairline)]"
+                            disabled={busyItemId === lp.id}
+                            onClick={async () => {
+                              setBusyItemId(lp.id);
+                              try {
+                                await saveLandingPage({ ...lp, published: !lp.published });
+                                notify(
+                                  lp.published
+                                    ? 'Landing Page pausada no site.'
+                                    : 'Landing Page ativada no site.'
+                                );
+                              } catch (err) {
+                                notify(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Erro ao atualizar Landing Page.',
+                                  true
+                                );
+                              } finally {
+                                setBusyItemId(null);
+                              }
+                            }}
+                            className="px-2.5 py-1 text-xs border border-[var(--border-hairline)] disabled:opacity-50"
                           >
                             {lp.published ? 'Pausar' : 'Ativar'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => deleteLandingPage(lp.id)}
-                            className="p-1.5 text-red-600"
+                            disabled={busyItemId === lp.id}
+                            onClick={() => {
+                              setConfirmDeleteKey(null);
+                              setEditingLpId(lp.id);
+                              setLpTitle(lp.title);
+                              setLpHeadline(lp.headline);
+                              setLpSub(lp.subheadline || '');
+                              setLpCtaText(lp.ctaText || 'Solicitar Dossiê Exclusivo');
+                              setLpHeroImage(lp.heroImage || '');
+                              setLpPropertyId(lp.propertyId || '');
+                            }}
+                            title="Editar Landing Page"
+                            className="p-1.5 border border-[var(--border-hairline)] hover:border-[var(--accent-color)]"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Pencil className="w-3.5 h-3.5" />
                           </button>
+                          {confirmDeleteKey === `lp:${lp.id}` ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busyItemId === lp.id}
+                                onClick={async () => {
+                                  setBusyItemId(lp.id);
+                                  try {
+                                    await deleteLandingPage(lp.id);
+                                    if (editingLpId === lp.id) resetLpForm();
+                                    setConfirmDeleteKey(null);
+                                    notify('Landing Page removida permanentemente.');
+                                  } catch (err) {
+                                    notify(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Erro ao excluir Landing Page.',
+                                      true
+                                    );
+                                  } finally {
+                                    setBusyItemId(null);
+                                  }
+                                }}
+                                className="px-2 py-1 text-[11px] font-medium bg-red-600 text-white"
+                              >
+                                Confirmar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="px-2 py-1 text-[11px] border border-[var(--border-hairline)]"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busyItemId === lp.id}
+                              onClick={() => setConfirmDeleteKey(`lp:${lp.id}`)}
+                              aria-label="Excluir Landing Page"
+                              className="p-1.5 text-red-600 disabled:opacity-50"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))
@@ -830,7 +1193,20 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
           {activeTab === 'testimonials' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
               <div className="lg:col-span-5 border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
-                <h2 className="font-display text-2xl font-medium">Adicionar Depoimento Real</h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-2xl font-medium">
+                    {editingTestId ? 'Editar Depoimento' : 'Adicionar Depoimento Real'}
+                  </h2>
+                  {editingTestId && (
+                    <button
+                      type="button"
+                      onClick={resetTestForm}
+                      className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                </div>
                 <p className="text-xs text-[var(--text-secondary)]">
                   A seção de depoimentos no site público só aparece quando existir ao menos um depoimento publicado aqui.
                 </p>
@@ -855,29 +1231,67 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                   onChange={(e) => setTestQuote(e.target.value)}
                   className="w-full px-3.5 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                 />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!testAuthor.trim() || testQuote.trim().length < 10) return;
-                    const t: Testimonial = {
-                      id: `test-${Date.now()}`,
-                      tenantId,
-                      ownerUid: config.ownerUid,
-                      authorName: testAuthor.trim(),
-                      authorContext: testContext.trim(),
-                      quote: testQuote.trim(),
-                      published: true,
-                    };
-                    await saveTestimonial(t);
-                    setTestAuthor('');
-                    setTestContext('');
-                    setTestQuote('');
-                    notify('Depoimento publicado.');
-                  }}
-                  className="px-4 py-2 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)]"
-                >
-                  Publicar Depoimento
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingTest}
+                    onClick={async () => {
+                      if (testAuthor.trim().length < 2 || testQuote.trim().length < 10) {
+                        notify(
+                          'Informe o nome do cliente e um depoimento com pelo menos 10 caracteres.',
+                          true
+                        );
+                        return;
+                      }
+                      const existing = editingTestId
+                        ? testimonials.find((item) => item.id === editingTestId)
+                        : undefined;
+                      setSavingTest(true);
+                      try {
+                        const t: Testimonial = {
+                          id: existing?.id || `test-${Date.now()}`,
+                          tenantId,
+                          ownerUid: existing?.ownerUid || config.ownerUid,
+                          authorName: testAuthor.trim(),
+                          authorContext: testContext.trim(),
+                          quote: testQuote.trim(),
+                          published: existing ? existing.published : true,
+                          createdAt: existing?.createdAt,
+                        };
+                        await saveTestimonial(t);
+                        resetTestForm();
+                        notify(
+                          existing
+                            ? 'Depoimento atualizado permanentemente.'
+                            : 'Depoimento publicado permanentemente.'
+                        );
+                      } catch (err) {
+                        notify(
+                          err instanceof Error ? err.message : 'Erro ao salvar depoimento.',
+                          true
+                        );
+                      } finally {
+                        setSavingTest(false);
+                      }
+                    }}
+                    className="px-4 py-2 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] disabled:opacity-60"
+                  >
+                    {savingTest
+                      ? 'Salvando...'
+                      : editingTestId
+                      ? 'Salvar Alterações'
+                      : 'Publicar Depoimento'}
+                  </button>
+                  {editingTestId && (
+                    <button
+                      type="button"
+                      onClick={resetTestForm}
+                      className="px-4 py-2 text-xs border border-[var(--border-hairline)]"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="lg:col-span-7 space-y-4">
@@ -898,21 +1312,95 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                           {t.published ? 'Publicado' : 'Oculto'}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => saveTestimonial({ ...t, published: !t.published })}
-                          className="px-2.5 py-1 text-xs border border-[var(--border-hairline)]"
+                          disabled={busyItemId === t.id}
+                          onClick={async () => {
+                            setBusyItemId(t.id);
+                            try {
+                              await saveTestimonial({ ...t, published: !t.published });
+                              notify(
+                                t.published
+                                  ? 'Depoimento ocultado do site.'
+                                  : 'Depoimento publicado no site.'
+                              );
+                            } catch (err) {
+                              notify(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Erro ao atualizar depoimento.',
+                                true
+                              );
+                            } finally {
+                              setBusyItemId(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 text-xs border border-[var(--border-hairline)] disabled:opacity-50"
                         >
                           {t.published ? 'Ocultar' : 'Publicar'}
                         </button>
                         <button
                           type="button"
-                          onClick={() => deleteTestimonial(t.id)}
-                          className="p-1.5 text-red-600"
+                          disabled={busyItemId === t.id}
+                          onClick={() => {
+                            setConfirmDeleteKey(null);
+                            setEditingTestId(t.id);
+                            setTestAuthor(t.authorName);
+                            setTestContext(t.authorContext || '');
+                            setTestQuote(t.quote);
+                          }}
+                          title="Editar depoimento"
+                          className="p-1.5 border border-[var(--border-hairline)] hover:border-[var(--accent-color)]"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
+                        {confirmDeleteKey === `test:${t.id}` ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busyItemId === t.id}
+                              onClick={async () => {
+                                setBusyItemId(t.id);
+                                try {
+                                  await deleteTestimonial(t.id);
+                                  if (editingTestId === t.id) resetTestForm();
+                                  setConfirmDeleteKey(null);
+                                  notify('Depoimento removido permanentemente.');
+                                } catch (err) {
+                                  notify(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Erro ao excluir depoimento.',
+                                    true
+                                  );
+                                } finally {
+                                  setBusyItemId(null);
+                                }
+                              }}
+                              className="px-2 py-1 text-[11px] font-medium bg-red-600 text-white"
+                            >
+                              Confirmar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(null)}
+                              className="px-2 py-1 text-[11px] border border-[var(--border-hairline)]"
+                            >
+                              Não
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyItemId === t.id}
+                            onClick={() => setConfirmDeleteKey(`test:${t.id}`)}
+                            aria-label="Excluir depoimento"
+                            className="p-1.5 text-red-600 disabled:opacity-50"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))
@@ -930,14 +1418,21 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
               uploadingImage={uploadingImage}
               onUploadFile={handleFileUpload}
               onSave={async () => {
-                await saveConfig({
-                  ...configDraft,
-                  regions: regionsInput
-                    .split(',')
-                    .map((r) => r.trim())
-                    .filter(Boolean),
-                });
-                notify('Identidade, banner e tema publicados no site.');
+                try {
+                  await saveConfig({
+                    ...configDraft,
+                    regions: regionsInput
+                      .split(',')
+                      .map((r) => r.trim())
+                      .filter(Boolean),
+                  });
+                  notify('Identidade, banner e tema salvos permanentemente no banco e no site.');
+                } catch (err) {
+                  notify(
+                    err instanceof Error ? err.message : 'Erro ao salvar configurações do site.',
+                    true
+                  );
+                }
               }}
             />
           )}
@@ -972,7 +1467,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                       type="button"
                       onClick={async () => {
                         await exportFullBackup('all').catch((e) =>
-                          notify(e instanceof Error ? e.message : 'Erro ao exportar.')
+                          notify(e instanceof Error ? e.message : 'Erro ao exportar.', true)
                         );
                       }}
                       className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[var(--border-hairline)] hover:border-[var(--accent-color)] whitespace-nowrap"
@@ -1034,14 +1529,24 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                   <button
                     type="button"
                     onClick={async () => {
-                      if (!newTenantSlug.trim() || !newTenantBroker.trim()) return;
-                      await createNewTenantWorkspace(
-                        newTenantSlug.trim(),
-                        newTenantBroker.trim()
-                      );
-                      setNewTenantSlug('');
-                      setNewTenantBroker('');
-                      notify('Novo workspace multi-tenant criado e isolado.');
+                      if (!newTenantSlug.trim() || !newTenantBroker.trim()) {
+                        notify('Informe o ID e o nome comercial do novo tenant.', true);
+                        return;
+                      }
+                      try {
+                        await createNewTenantWorkspace(
+                          newTenantSlug.trim(),
+                          newTenantBroker.trim()
+                        );
+                        setNewTenantSlug('');
+                        setNewTenantBroker('');
+                        notify('Novo workspace multi-tenant criado e isolado.');
+                      } catch (err) {
+                        notify(
+                          err instanceof Error ? err.message : 'Erro ao provisionar tenant.',
+                          true
+                        );
+                      }
                     }}
                     className="px-4 py-2 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)]"
                   >

@@ -62,33 +62,142 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Pro
   }
 }
 
-async function readAdminCredentialAsync(): Promise<StoredAdminCredential | null> {
-  const local = readAdminCredential();
-  if (local) return local;
+function deriveVaultKey(): Buffer {
+  const seed =
+    process.env.BLOB_READ_WRITE_TOKEN ||
+    process.env.SESSION_SECRET ||
+    process.env.ADMIN_PASSCODE ||
+    TOKEN_SECRET;
+  return crypto.createHash('sha256').update(`celio-ribeiro-vault-v1:${seed}`).digest();
+}
 
-  if (IS_VERCEL && process.env.BLOB_READ_WRITE_TOKEN) {
+function encryptVaultJson(data: unknown): string {
+  const key = deriveVaultKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(data), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return JSON.stringify({
+    v: 1,
+    iv: iv.toString('base64url'),
+    tag: tag.toString('base64url'),
+    data: encrypted.toString('base64url'),
+  });
+}
+
+function decryptVaultJson<T>(raw: string): T | null {
+  try {
+    const parsed = JSON.parse(raw) as { v?: number; iv?: string; tag?: string; data?: string };
+    if (!parsed || parsed.v !== 1 || !parsed.iv || !parsed.tag || !parsed.data) return null;
+    const key = deriveVaultKey();
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(parsed.iv, 'base64url')
+    );
+    decipher.setAuthTag(Buffer.from(parsed.tag, 'base64url'));
+    const dec = Buffer.concat([
+      decipher.update(Buffer.from(parsed.data, 'base64url')),
+      decipher.final(),
+    ]);
+    return JSON.parse(dec.toString('utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function putBlobFlexible(
+  pathname: string,
+  body: string | Buffer,
+  contentType: string,
+  preferredAccess: 'public' | 'private',
+  cacheControlMaxAge?: number
+): Promise<{ url: string; pathname: string; access: 'public' | 'private' } | null> {
+  const token = process.env.BLOB_READ_WRITE_TOKEN;
+  if (!token) return null;
+  const order: ('public' | 'private')[] =
+    preferredAccess === 'public' ? ['public', 'private'] : ['private', 'public'];
+
+  for (const access of order) {
     try {
       const res = await withTimeout(
-        getBlob('system/admin-auth.json', {
-          access: 'private',
+        put(pathname, body, {
+          access,
+          allowOverwrite: true,
+          contentType,
+          ...(typeof cacheControlMaxAge === 'number' ? { cacheControlMaxAge } : {}),
+          token,
+        }),
+        3500,
+        null
+      );
+      if (res?.url) {
+        return { url: res.url, pathname: res.pathname, access };
+      }
+    } catch {
+      // Try alternate store access mode
+    }
+  }
+  return null;
+}
+
+async function getBlobFlexibleText(
+  pathname: string,
+  preferredAccess: 'public' | 'private'
+): Promise<string | null> {
+  const token = process.env.BLOB_READ_WRITE_TOKEN;
+  if (!token) return null;
+  const order: ('public' | 'private')[] =
+    preferredAccess === 'public' ? ['public', 'private'] : ['private', 'public'];
+
+  for (const access of order) {
+    try {
+      const res = await withTimeout(
+        getBlob(pathname, {
+          access,
           useCache: false,
-          token: process.env.BLOB_READ_WRITE_TOKEN,
+          token,
         }),
         2500,
         null
       );
       if (res && res.statusCode === 200 && res.stream) {
-        const text = await withTimeout(new Response(res.stream).text(), 2000, '');
-        if (text) {
-          const parsed = JSON.parse(text) as StoredAdminCredential;
-          if (parsed?.email && parsed?.salt && parsed?.hash) {
-            fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(parsed, null, 2), 'utf8');
-            return parsed;
-          }
-        }
+        const text = await withTimeout(new Response(res.stream).text(), 2500, '');
+        if (text) return text;
       }
     } catch {
-      // Public-only Blob stores or missing file fall back cleanly
+      // Try alternate store access mode
+    }
+  }
+  return null;
+}
+
+async function readAdminCredentialAsync(): Promise<StoredAdminCredential | null> {
+  const local = readAdminCredential();
+  if (local) return local;
+
+  if (IS_VERCEL && process.env.BLOB_READ_WRITE_TOKEN) {
+    const encryptedText = await getBlobFlexibleText('system/admin-vault.json', 'private');
+    if (encryptedText) {
+      const decrypted = decryptVaultJson<StoredAdminCredential>(encryptedText);
+      if (decrypted?.email && decrypted?.salt && decrypted?.hash) {
+        fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(decrypted, null, 2), 'utf8');
+        return decrypted;
+      }
+    }
+
+    const legacyText = await getBlobFlexibleText('system/admin-auth.json', 'private');
+    if (legacyText) {
+      try {
+        const parsed = JSON.parse(legacyText) as StoredAdminCredential;
+        if (parsed?.email && parsed?.salt && parsed?.hash) {
+          fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(parsed, null, 2), 'utf8');
+          return parsed;
+        }
+      } catch {
+        // ignore invalid legacy JSON
+      }
     }
   }
   return null;
@@ -125,20 +234,13 @@ async function writeAdminCredentialAsync(email: string, password: string): Promi
   fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(record, null, 2), 'utf8');
 
   if (IS_VERCEL && process.env.BLOB_READ_WRITE_TOKEN) {
-    try {
-      await withTimeout(
-        put('system/admin-auth.json', JSON.stringify(record), {
-          access: 'private',
-          allowOverwrite: true,
-          contentType: 'application/json',
-          token: process.env.BLOB_READ_WRITE_TOKEN,
-        }),
-        2500,
-        null
-      );
-    } catch {
-      // Ignore if store is configured as public-only
-    }
+    await putBlobFlexible(
+      'system/admin-vault.json',
+      encryptVaultJson(record),
+      'application/json',
+      'private',
+      0
+    );
   }
   return record;
 }
@@ -331,94 +433,77 @@ function buildPublicSnapshot(bundle: TenantStoreBundle) {
   };
 }
 
-async function syncPublicSnapshotToBlob(tenantId: string, bundle: TenantStoreBundle): Promise<void> {
-  if (!process.env.BLOB_READ_WRITE_TOKEN) return;
-  try {
-    // Public catalog snapshot only (never includes private leads or draft listings)
-    const snapshot = buildPublicSnapshot(bundle);
-    await withTimeout(
-      put(`tenants/${tenantId}/public-snapshot.json`, JSON.stringify(snapshot), {
-        access: 'public',
-        allowOverwrite: true,
-        contentType: 'application/json',
-        cacheControlMaxAge: 60,
-        token: process.env.BLOB_READ_WRITE_TOKEN,
-      }),
-      4000,
-      null
-    );
-  } catch {
-    // Ignore if Blob store does not permit public writes or is unavailable
-  }
+async function syncPublicSnapshotToBlob(tenantId: string, bundle: TenantStoreBundle): Promise<boolean> {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return false;
+  const snapshot = buildPublicSnapshot(bundle);
+  const res = await putBlobFlexible(
+    `tenants/${tenantId}/public-snapshot.json`,
+    JSON.stringify(snapshot),
+    'application/json',
+    'public',
+    0
+  );
+  return Boolean(res);
 }
 
 async function readPublicSnapshotFromBlob(tenantId: string): Promise<ReturnType<typeof buildPublicSnapshot> | null> {
   if (!process.env.BLOB_READ_WRITE_TOKEN) return null;
+  const text = await getBlobFlexibleText(`tenants/${tenantId}/public-snapshot.json`, 'public');
+  if (!text) return null;
   try {
-    const res = await withTimeout(
-      getBlob(`tenants/${tenantId}/public-snapshot.json`, {
-        access: 'public',
-        useCache: false,
-        token: process.env.BLOB_READ_WRITE_TOKEN,
-      }),
-      2500,
-      null
-    );
-    if (res && res.statusCode === 200 && res.stream) {
-      const parsed = (await withTimeout(new Response(res.stream).json(), 2500, null)) as ReturnType<
-        typeof buildPublicSnapshot
-      > | null;
-      if (parsed && typeof parsed === 'object' && parsed.config) {
-        return parsed;
-      }
+    const parsed = JSON.parse(text) as ReturnType<typeof buildPublicSnapshot>;
+    if (parsed && typeof parsed === 'object' && parsed.config) {
+      return parsed;
     }
   } catch {
-    // Fallback cleanly if snapshot doesn't exist yet
+    // ignore malformed snapshot
   }
   return null;
 }
 
-async function syncPrivateBundleToBlob(tenantId: string, bundle: TenantStoreBundle): Promise<void> {
-  if (!IS_VERCEL || !process.env.BLOB_READ_WRITE_TOKEN) return;
-  try {
-    await withTimeout(
-      put(`tenants/${tenantId}/private-bundle.json`, JSON.stringify(bundle), {
-        access: 'private',
-        allowOverwrite: true,
-        contentType: 'application/json',
-        token: process.env.BLOB_READ_WRITE_TOKEN,
-      }),
-      4000,
-      null
-    );
-  } catch {
-    // Public-only Blob stores silently skip private-bundle storage
-  }
+async function syncPrivateBundleToBlob(tenantId: string, bundle: TenantStoreBundle): Promise<boolean> {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return false;
+  // Encrypt full bundle (drafts + leads PII) with AES-256-GCM so it stays protected on any Blob store type
+  const res = await putBlobFlexible(
+    `tenants/${tenantId}/vault-bundle.json`,
+    encryptVaultJson(bundle),
+    'application/json',
+    'private',
+    0
+  );
+  return Boolean(res);
 }
 
 async function readPrivateBundleFromBlob(tenantId: string): Promise<TenantStoreBundle | null> {
-  if (!IS_VERCEL || !process.env.BLOB_READ_WRITE_TOKEN) return null;
-  try {
-    const res = await withTimeout(
-      getBlob(`tenants/${tenantId}/private-bundle.json`, {
-        access: 'private',
-        useCache: false,
-        token: process.env.BLOB_READ_WRITE_TOKEN,
-      }),
-      2500,
-      null
-    );
-    if (res && res.statusCode === 200 && res.stream) {
-      return (await withTimeout(
-        new Response(res.stream).json(),
-        2500,
-        null
-      )) as TenantStoreBundle | null;
+  if (!process.env.BLOB_READ_WRITE_TOKEN) return null;
+
+  const vaultText = await getBlobFlexibleText(`tenants/${tenantId}/vault-bundle.json`, 'private');
+  if (vaultText) {
+    const decrypted = decryptVaultJson<TenantStoreBundle>(vaultText);
+    if (decrypted && typeof decrypted === 'object' && decrypted.config) {
+      return decrypted;
     }
-  } catch {
-    // Ignore if private blobs unavailable
+  }
+
+  const legacyText = await getBlobFlexibleText(`tenants/${tenantId}/private-bundle.json`, 'private');
+  if (legacyText) {
+    try {
+      const parsed = JSON.parse(legacyText) as TenantStoreBundle;
+      if (parsed && typeof parsed === 'object' && parsed.config) {
+        return parsed;
+      }
+    } catch {
+      // ignore invalid legacy JSON
+    }
   }
   return null;
+}
+
+function getBundleUpdatedAtMs(bundle?: { config?: Record<string, unknown> } | null): number {
+  const raw = bundle?.config?.updatedAt;
+  if (typeof raw !== 'string') return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
 }
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{2,128}$/;
@@ -813,12 +898,17 @@ export function createApiApp() {
       const uniqueName = `${activeTenant}-${safeStem}-${Date.now()}.${ext}`;
 
       if (process.env.BLOB_READ_WRITE_TOKEN) {
-        const blob = await put(`tenants/${activeTenant}/${uniqueName}`, buffer, {
-          access: 'public',
-          contentType,
-          token: process.env.BLOB_READ_WRITE_TOKEN,
-        });
-        res.json({ url: blob.url, pathname: blob.pathname, provider: 'vercel-blob' });
+        const blobPath = `tenants/${activeTenant}/${uniqueName}`;
+        const uploaded = await putBlobFlexible(blobPath, buffer, contentType, 'public', 31536000);
+        if (!uploaded) {
+          res.status(500).json({ error: 'Não foi possível gravar a mídia no Vercel Blob.' });
+          return;
+        }
+        const finalUrl =
+          uploaded.access === 'private'
+            ? `/api/media/blob?path=${encodeURIComponent(blobPath)}`
+            : uploaded.url;
+        res.json({ url: finalUrl, pathname: uploaded.pathname, provider: 'vercel-blob' });
         return;
       }
 
@@ -847,6 +937,36 @@ export function createApiApp() {
     }
   });
 
+  app.get('/api/media/blob', async (req, res) => {
+    const blobPath = typeof req.query.path === 'string' ? req.query.path : '';
+    if (
+      !process.env.BLOB_READ_WRITE_TOKEN ||
+      !/^(?:tenants|migrated)\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)?\.(jpg|jpeg|png|webp|mp4)$/.test(
+        blobPath
+      )
+    ) {
+      res.status(400).send('Invalid media path');
+      return;
+    }
+    try {
+      const result = await getBlob(blobPath, {
+        access: 'private',
+        useCache: true,
+        token: process.env.BLOB_READ_WRITE_TOKEN,
+      });
+      if (!result || result.statusCode !== 200 || !result.stream) {
+        res.status(404).send('Not found');
+        return;
+      }
+      const buf = Buffer.from(await new Response(result.stream).arrayBuffer());
+      res.setHeader('Content-Type', result.blob.contentType || 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(buf);
+    } catch {
+      res.status(404).send('Not found');
+    }
+  });
+
   app.get('/api/media/:filename', (req, res) => {
     const filename = req.params.filename;
     if (!/^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|mp4)$/.test(filename)) {
@@ -869,11 +989,23 @@ export function createApiApp() {
       return;
     }
     const store = readStore();
-    const bundle = store[tenantId];
-    if (bundle) {
-      res.json({ exists: true, ...buildPublicSnapshot(bundle) });
+    const localBundle = store[tenantId];
+    const localMs = getBundleUpdatedAtMs(localBundle);
+
+    if (IS_VERCEL && process.env.BLOB_READ_WRITE_TOKEN) {
+      const blobSnapshot = await readPublicSnapshotFromBlob(tenantId);
+      const blobMs = getBundleUpdatedAtMs(blobSnapshot);
+      if (blobSnapshot && (!localBundle || blobMs >= localMs)) {
+        res.json({ exists: true, ...blobSnapshot });
+        return;
+      }
+    }
+
+    if (localBundle) {
+      res.json({ exists: true, ...buildPublicSnapshot(localBundle) });
       return;
     }
+
     const blobSnapshot = await readPublicSnapshotFromBlob(tenantId);
     if (blobSnapshot) {
       res.json({ exists: true, ...blobSnapshot });
@@ -890,13 +1022,16 @@ export function createApiApp() {
     }
     const store = readStore();
     let bundle = store[tenantId];
-    if (!bundle) {
+    const localMs = getBundleUpdatedAtMs(bundle);
+
+    if (process.env.BLOB_READ_WRITE_TOKEN && (IS_VERCEL || !bundle)) {
       const privateBlob = await readPrivateBundleFromBlob(tenantId);
-      if (privateBlob) {
+      const blobMs = getBundleUpdatedAtMs(privateBlob);
+      if (privateBlob && (!bundle || blobMs >= localMs)) {
         bundle = privateBlob;
         store[tenantId] = bundle;
         writeStore(store);
-      } else {
+      } else if (!bundle) {
         const publicBlob = await readPublicSnapshotFromBlob(tenantId);
         if (publicBlob) {
           bundle = {
@@ -906,6 +1041,7 @@ export function createApiApp() {
         }
       }
     }
+
     if (!bundle) {
       res.json({ exists: false });
       return;
@@ -929,8 +1065,13 @@ export function createApiApp() {
       leads: [],
     };
     const body = req.body || {};
+    const rawConfig =
+      body.config && typeof body.config === 'object' ? { ...body.config } : { ...existingBundle.config };
+    rawConfig.tenantId = tenantId;
+    rawConfig.updatedAt = new Date().toISOString();
+
     const nextBundle: TenantStoreBundle = {
-      config: body.config ?? existingBundle.config,
+      config: rawConfig,
       properties: Array.isArray(body.properties) ? body.properties : existingBundle.properties,
       developments: Array.isArray(body.developments) ? body.developments : existingBundle.developments,
       landingPages: Array.isArray(body.landingPages) ? body.landingPages : existingBundle.landingPages,
@@ -940,12 +1081,17 @@ export function createApiApp() {
     store[tenantId] = nextBundle;
     writeStore(store);
 
-    await Promise.all([
+    const [publicSynced, privateSynced] = await Promise.all([
       syncPublicSnapshotToBlob(tenantId, nextBundle),
       syncPrivateBundleToBlob(tenantId, nextBundle),
     ]);
 
-    res.json({ ok: true, tenantId });
+    res.json({
+      ok: true,
+      tenantId,
+      blobSynced: Boolean(publicSynced || privateSynced),
+      updatedAt: rawConfig.updatedAt,
+    });
   });
 
   // Full Site Backup Export (All tenants or active tenant + embedded uploaded media files)
@@ -1133,14 +1279,15 @@ export function createApiApp() {
           if (process.env.BLOB_READ_WRITE_TOKEN) {
             const ext = path.extname(safeName).toLowerCase();
             const contentType = item.contentType || mimeByExt[ext] || 'image/jpeg';
-            const blob = await put(`migrated/${safeName}`, buf, {
-              access: 'public',
-              contentType,
-              allowOverwrite: true,
-              token: process.env.BLOB_READ_WRITE_TOKEN,
-            });
-            blobRewrites[`/api/media/${safeName}`] = blob.url;
-            mediaRestoredCount += 1;
+            const blobPath = `migrated/${safeName}`;
+            const uploaded = await putBlobFlexible(blobPath, buf, contentType, 'public', 31536000);
+            if (uploaded) {
+              blobRewrites[`/api/media/${safeName}`] =
+                uploaded.access === 'private'
+                  ? `/api/media/blob?path=${encodeURIComponent(blobPath)}`
+                  : uploaded.url;
+              mediaRestoredCount += 1;
+            }
           } else {
             const targetPath = path.resolve(UPLOAD_DIR, safeName);
             if (!targetPath.startsWith(UPLOAD_DIR + path.sep)) continue;

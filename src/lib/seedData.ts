@@ -33,7 +33,8 @@ export const INITIAL_TENANT_CONFIG: TenantSiteConfig = {
     'Transparência documental, segurança jurídica e sigilo absoluto em cada negociação.',
   ],
   bio: 'Celio Ribeiro atua como Corretor de Imóveis oficial com foco em atendimento consultivo, transparência em todas as etapas da negociação e curadoria criteriosa de imóveis. Acompanhe atualizações e bastidores diretamente no Instagram oficial @ribeiro.corretorimoveis ou personalize este texto institucional completo pelo Painel Administrativo.',
-  brokerPhotoUrl: '',
+  brokerPhotoUrl:
+    'https://i.postimg.cc/7Y3yFcGw/Retrato-profissional-com-cracha-TOP-SUMMIT.png',
   logoUrl: '',
   heroHeadline: 'Celio Ribeiro · Corretor de Imóveis oficial',
   heroSubheadline:

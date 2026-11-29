@@ -101,11 +101,11 @@ service cloud.firestore {
         (!('regions' in data) || isValidStringList(data.regions, 20, 80)) &&
         (!('differentials' in data) || isValidStringList(data.differentials, 12, 240)) &&
         isValidOptionalString(data, 'bio', 3000) &&
-        isValidOptionalString(data, 'brokerPhotoUrl', 600) &&
-        isValidOptionalString(data, 'logoUrl', 600) &&
+        isValidOptionalString(data, 'brokerPhotoUrl', 2000) &&
+        isValidOptionalString(data, 'logoUrl', 2000) &&
         isValidOptionalString(data, 'heroHeadline', 180) &&
         isValidOptionalString(data, 'heroSubheadline', 400) &&
-        isValidOptionalString(data, 'heroMediaUrl', 600) &&
+        isValidOptionalString(data, 'heroMediaUrl', 2000) &&
         (!('heroMediaType' in data) || data.heroMediaType in ['image', 'video']) &&
         isValidOptionalString(data, 'accentColor', 24) &&
         (!('darkModeDefault' in data) || data.darkModeDefault is bool) &&
@@ -156,10 +156,10 @@ service cloud.firestore {
         isValidOptionalString(data, 'description', 6000) &&
         isValidOptionalString(data, 'seoTitle', 160) &&
         isValidOptionalString(data, 'seoDescription', 320) &&
-        isValidOptionalString(data, 'coverImage', 800) &&
-        isValidOptionalString(data, 'cinematicVideoUrl', 800) &&
+        isValidOptionalString(data, 'coverImage', 2000) &&
+        isValidOptionalString(data, 'cinematicVideoUrl', 2000) &&
         isValidOptionalString(data, 'aiAnalysisSummary', 2000) &&
-        (!('gallery' in data) || isValidStringList(data.gallery, 20, 800)) &&
+        (!('gallery' in data) || isValidStringList(data.gallery, 20, 2000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -182,8 +182,8 @@ service cloud.firestore {
         isValidOptionalString(data, 'id', 128) &&
         isValidOptionalString(data, 'deliveryForecast', 80) &&
         isValidOptionalString(data, 'description', 4000) &&
-        isValidOptionalString(data, 'heroImage', 800) &&
-        (!('gallery' in data) || isValidStringList(data.gallery, 20, 800)) &&
+        isValidOptionalString(data, 'heroImage', 2000) &&
+        (!('gallery' in data) || isValidStringList(data.gallery, 20, 2000)) &&
         (!('highlights' in data) || isValidStringList(data.highlights, 12, 200)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -207,7 +207,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'id', 128) &&
         isValidOptionalString(data, 'subheadline', 500) &&
         isValidOptionalString(data, 'ctaText', 80) &&
-        isValidOptionalString(data, 'heroImage', 800) &&
+        isValidOptionalString(data, 'heroImage', 2000) &&
         isValidOptionalString(data, 'propertyId', 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -350,8 +350,9 @@ service cloud.firestore {
           incoming().tenantId == existing().tenantId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
+          (!('id' in incoming()) || incoming().id == propertyId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'slug', 'purpose', 'propertyType', 'status', 'featured',
+            'id', 'title', 'slug', 'purpose', 'propertyType', 'status', 'featured',
             'isLaunch', 'isDemoTemplate', 'price', 'priceOnRequest', 'areaSqm',
             'bedrooms', 'suites', 'bathrooms', 'parkingSpaces', 'neighborhood',
             'city', 'state', 'shortDescription', 'description', 'seoTitle',
@@ -388,8 +389,9 @@ service cloud.firestore {
           incoming().tenantId == existing().tenantId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
+          (!('id' in incoming()) || incoming().id == developmentId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'slug', 'stage', 'deliveryForecast', 'description',
+            'id', 'name', 'slug', 'stage', 'deliveryForecast', 'description',
             'heroImage', 'gallery', 'highlights', 'published', 'updatedAt'
           ]);
         allow delete: if isVerifiedEmail() && isValidId(tenantId) && isValidId(developmentId) &&
@@ -422,8 +424,9 @@ service cloud.firestore {
           incoming().tenantId == existing().tenantId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
+          (!('id' in incoming()) || incoming().id == landingId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'slug', 'headline', 'subheadline', 'ctaText',
+            'id', 'title', 'slug', 'headline', 'subheadline', 'ctaText',
             'heroImage', 'propertyId', 'published', 'updatedAt'
           ]);
         allow delete: if isVerifiedEmail() && isValidId(tenantId) && isValidId(landingId) &&
@@ -456,8 +459,9 @@ service cloud.firestore {
           incoming().tenantId == existing().tenantId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
+          (!('id' in incoming()) || incoming().id == testimonialId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'authorName', 'authorContext', 'quote', 'published', 'updatedAt'
+            'id', 'authorName', 'authorContext', 'quote', 'published', 'updatedAt'
           ]);
         allow delete: if isVerifiedEmail() && isValidId(tenantId) && isValidId(testimonialId) &&
           (isAdmin() || isTenantOwner(tenantId) || isTenantMember(tenantId));

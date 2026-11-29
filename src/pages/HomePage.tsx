@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Instagram,
   MapPin,
@@ -14,10 +17,17 @@ import {
 import { useTenant } from '../context/TenantContext';
 import { PropertyCard, formatPropertyPrice } from '../components/PropertyCard';
 import { LeadForm } from '../components/LeadForm';
-import { BrandLogo } from '../components/BrandLogo';
+import { INITIAL_TENANT_CONFIG } from '../lib/seedData';
 import type { Property, PropertyPurpose, PropertyType } from '../types/domain';
 
 gsap.registerPlugin(ScrollTrigger);
+
+interface HeroSlide {
+  url: string;
+  title: string;
+  location: string;
+  slug: string;
+}
 
 interface HomePageProps {
   onNavigate: (path: string) => void;
@@ -25,6 +35,9 @@ interface HomePageProps {
   introActive?: boolean;
   onReplayIntro?: () => void;
 }
+
+const HERO_SLIDE_INTERVAL_MS = 5600;
+const FALLBACK_HERO_IMAGE = '/src/assets/images/hero_luxury_villa_1795883437882.jpg';
 
 export function HomePage({
   onNavigate,
@@ -42,10 +55,114 @@ export function HomePage({
   const [purposeFilter, setPurposeFilter] = useState<'Todos' | PropertyPurpose>('Todos');
   const [typeFilter, setTypeFilter] = useState<'Todos' | PropertyType>('Todos');
   const [searchTerm, setSearchTerm] = useState('');
+  const [activeHeroIndex, setActiveHeroIndex] = useState(0);
+  const [failedSlideUrls, setFailedSlideUrls] = useState<Record<string, true>>({});
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
   const heroContainerRef = useRef<HTMLDivElement | null>(null);
-  const heroBgRef = useRef<HTMLImageElement | null>(null);
+  const heroBgRef = useRef<HTMLDivElement | null>(null);
   const sectionsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setPrefersReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Build deduplicated Hero slides prioritizing registered (non-template) published properties
+  const heroSlides = useMemo<HeroSlide[]>(() => {
+    const customProps = publishedProperties.filter((p) => !p.isDemoTemplate);
+    const hasCustomHeroMedia =
+      Boolean(config.heroMediaUrl?.trim()) &&
+      config.heroMediaUrl.trim() !== FALLBACK_HERO_IMAGE &&
+      !failedSlideUrls[config.heroMediaUrl.trim()];
+
+    const seenUrls = new Set<string>();
+    const slides: HeroSlide[] = [];
+
+    if (customProps.length === 0 && hasCustomHeroMedia) {
+      const customHero = config.heroMediaUrl.trim();
+      seenUrls.add(customHero);
+      slides.push({
+        url: customHero,
+        title: config.commercialTitle,
+        location: config.city || '',
+        slug: '',
+      });
+    }
+
+    const sourceProps = customProps.length > 0 ? customProps : publishedProperties;
+
+    for (const prop of sourceProps) {
+      const location = [prop.neighborhood, prop.city].filter(Boolean).join(' · ');
+      const candidates = [prop.coverImage, ...(prop.gallery || [])].filter(
+        (u): u is string => typeof u === 'string' && u.trim().length > 0
+      );
+
+      let addedForProp = 0;
+      for (const rawUrl of candidates) {
+        const url = rawUrl.trim();
+        if (seenUrls.has(url) || failedSlideUrls[url]) continue;
+        seenUrls.add(url);
+        slides.push({
+          url,
+          title: prop.title,
+          location,
+          slug: prop.slug,
+        });
+        addedForProp += 1;
+        if (addedForProp >= 4 || slides.length >= 16) break;
+      }
+      if (slides.length >= 16) break;
+    }
+
+    if (slides.length === 0) {
+      const fallbackUrl =
+        config.heroMediaUrl && !failedSlideUrls[config.heroMediaUrl]
+          ? config.heroMediaUrl
+          : FALLBACK_HERO_IMAGE;
+      slides.push({
+        url: fallbackUrl,
+        title: config.commercialTitle,
+        location: config.city || '',
+        slug: '',
+      });
+    }
+
+    return slides;
+  }, [publishedProperties, failedSlideUrls, config.heroMediaUrl, config.commercialTitle, config.city]);
+
+  const safeHeroIndex = activeHeroIndex % Math.max(heroSlides.length, 1);
+  const currentHeroSlide = heroSlides[safeHeroIndex] || heroSlides[0];
+  const isVideoHero = config.heroMediaType === 'video' && Boolean(config.heroMediaUrl);
+
+  // Reset to first slide when registered property slide list changes
+  useEffect(() => {
+    setActiveHeroIndex(0);
+  }, [heroSlides.length, heroSlides[0]?.url]);
+
+  // Automatic cinematic slideshow through registered property photos
+  useEffect(() => {
+    if (introActive || isVideoHero || prefersReducedMotion || heroSlides.length <= 1) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setActiveHeroIndex((prev) => (prev + 1) % heroSlides.length);
+    }, HERO_SLIDE_INTERVAL_MS);
+
+    return () => window.clearInterval(timer);
+  }, [introActive, isVideoHero, prefersReducedMotion, heroSlides.length, safeHeroIndex]);
+
+  const goToPrevSlide = () => {
+    setActiveHeroIndex((prev) => (prev - 1 + heroSlides.length) % heroSlides.length);
+  };
+
+  const goToNextSlide = () => {
+    setActiveHeroIndex((prev) => (prev + 1) % heroSlides.length);
+  };
 
   // Hero entrance synchronized right after the 6s CinematicIntro lifts
   useEffect(() => {
@@ -66,7 +183,7 @@ export function HomePage({
       if (heroBgRef.current) {
         gsap.fromTo(
           heroBgRef.current,
-          { scale: 1.09 },
+          { scale: 1.06 },
           { scale: 1.0, duration: 1.8, ease: 'power2.out', clearProps: 'transform' }
         );
       }
@@ -75,7 +192,7 @@ export function HomePage({
     return () => ctx.revert();
   }, [introActive]);
 
-  // Subtle GPU mouse-depth parallax on Hero image
+  // Subtle GPU mouse-depth parallax on Hero image wrapper
   useEffect(() => {
     const finePointer = window.matchMedia('(pointer: fine)').matches;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -199,7 +316,7 @@ export function HomePage({
         ref={heroContainerRef}
         className="relative min-h-[90vh] flex items-end overflow-hidden bg-[#0b0d10] text-white"
       >
-        {config.heroMediaType === 'video' && config.heroMediaUrl ? (
+        {isVideoHero ? (
           <video
             src={config.heroMediaUrl}
             autoPlay
@@ -209,17 +326,53 @@ export function HomePage({
             className="absolute inset-0 w-full h-full object-cover opacity-85"
           />
         ) : (
-          <img
+          <div
             ref={heroBgRef}
-            src={config.heroMediaUrl || '/src/assets/images/hero_luxury_villa_1795883437882.jpg'}
-            alt={config.commercialTitle}
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-[112%] -top-[6%] object-cover will-change-transform"
-          />
+            className="absolute inset-0 w-full h-[112%] -top-[6%] will-change-transform bg-[#0b0d10]"
+          >
+            <AnimatePresence mode="sync" initial={false}>
+              {currentHeroSlide && (
+                <motion.img
+                  key={currentHeroSlide.url}
+                  src={currentHeroSlide.url}
+                  alt={currentHeroSlide.title || config.commercialTitle}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    if (currentHeroSlide.url !== FALLBACK_HERO_IMAGE) {
+                      setFailedSlideUrls((prev) => ({
+                        ...prev,
+                        [currentHeroSlide.url]: true,
+                      }));
+                    }
+                  }}
+                  initial={
+                    prefersReducedMotion
+                      ? { opacity: 0 }
+                      : { opacity: 0, scale: 1.09 }
+                  }
+                  animate={
+                    prefersReducedMotion
+                      ? { opacity: 1 }
+                      : { opacity: 1, scale: 1.0 }
+                  }
+                  exit={
+                    prefersReducedMotion
+                      ? { opacity: 0 }
+                      : { opacity: 0, scale: 1.02 }
+                  }
+                  transition={{
+                    opacity: { duration: 1.35, ease: [0.22, 1, 0.36, 1] },
+                    scale: { duration: 6.4, ease: 'easeOut' },
+                  }}
+                  className="absolute inset-0 w-full h-full object-cover will-change-transform"
+                />
+              )}
+            </AnimatePresence>
+          </div>
         )}
 
         {/* Measured Contrast Scrim (>= 4.5:1 across all luminance frames) */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/48 to-black/32" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/48 to-black/32 pointer-events-none" />
 
         <div className="relative z-10 max-w-[1360px] w-full mx-auto px-6 py-16 sm:py-24 flex flex-col lg:flex-row lg:items-end justify-between gap-10">
           <div className="max-w-3xl space-y-6">
@@ -268,16 +421,82 @@ export function HomePage({
             </div>
           </div>
 
-          {onReplayIntro && (
-            <button
-              type="button"
-              onClick={onReplayIntro}
-              className="hero-stagger self-start lg:self-end inline-flex items-center gap-2 text-xs tracking-[0.16em] uppercase text-white/75 hover:text-[#d4b283] transition-colors whitespace-nowrap"
-            >
-              <Play className="w-3.5 h-3.5" />
-              Rever abertura (6s)
-            </button>
-          )}
+          <div className="hero-stagger self-start lg:self-end flex flex-col items-start lg:items-end gap-4 min-w-[220px]">
+            {!isVideoHero && currentHeroSlide?.slug && (
+              <button
+                type="button"
+                onClick={() => onNavigate(`/imovel/${currentHeroSlide.slug}`)}
+                className="group text-left lg:text-right space-y-1 transition-colors"
+              >
+                <span className="block text-[11px] tracking-[0.2em] uppercase text-[#d4b283] font-medium tabular-nums">
+                  {String(safeHeroIndex + 1).padStart(2, '0')} /{' '}
+                  {String(heroSlides.length).padStart(2, '0')} · Em destaque
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-white group-hover:text-[#d4b283] transition-colors">
+                  <span>{currentHeroSlide.title}</span>
+                  <ArrowUpRight className="w-3.5 h-3.5 opacity-80 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+                </span>
+                {currentHeroSlide.location && (
+                  <span className="block text-xs text-white/65">
+                    {currentHeroSlide.location}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {!isVideoHero && heroSlides.length > 1 && (
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={goToPrevSlide}
+                  aria-label="Foto anterior"
+                  className="p-1.5 border border-white/25 text-white/80 hover:border-[#d4b283] hover:text-[#d4b283] transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+
+                <div className="flex items-center gap-1.5" role="tablist" aria-label="Fotos dos imóveis">
+                  {heroSlides.map((slide, idx) => {
+                    const isActive = idx === safeHeroIndex;
+                    return (
+                      <button
+                        key={slide.url}
+                        type="button"
+                        onClick={() => setActiveHeroIndex(idx)}
+                        aria-label={`Ver foto ${idx + 1}: ${slide.title}`}
+                        aria-selected={isActive}
+                        className={`h-[2px] transition-all duration-500 ${
+                          isActive
+                            ? 'w-7 bg-[#d4b283]'
+                            : 'w-3 bg-white/30 hover:bg-white/65'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={goToNextSlide}
+                  aria-label="Próxima foto"
+                  className="p-1.5 border border-white/25 text-white/80 hover:border-[#d4b283] hover:text-[#d4b283] transition-colors"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {onReplayIntro && (
+              <button
+                type="button"
+                onClick={onReplayIntro}
+                className="inline-flex items-center gap-2 text-xs tracking-[0.16em] uppercase text-white/75 hover:text-[#d4b283] transition-colors whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Rever abertura (6s)
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -518,38 +737,57 @@ export function HomePage({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-              {publishedDevelopments.map((dev) => (
-                <div
-                  key={dev.id}
-                  onClick={() => onNavigate('/empreendimentos')}
-                  className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden cursor-pointer group"
-                >
-                  {dev.heroImage && (
-                    <div className="aspect-[16/9] overflow-hidden">
-                      <img
-                        src={dev.heroImage}
-                        alt={dev.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500"
-                      />
+            {publishedDevelopments.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                {publishedDevelopments.map((dev) => (
+                  <div
+                    key={dev.id}
+                    onClick={() => onNavigate('/empreendimentos')}
+                    className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden cursor-pointer group"
+                  >
+                    {dev.heroImage && (
+                      <div className="aspect-[16/9] overflow-hidden">
+                        <img
+                          src={dev.heroImage}
+                          alt={dev.name}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500"
+                        />
+                      </div>
+                    )}
+                    <div className="p-6">
+                      <div className="text-xs text-[var(--text-secondary)] mb-2">
+                        {dev.stage}
+                        {dev.deliveryForecast ? ` · Previsão ${dev.deliveryForecast}` : ''}
+                      </div>
+                      <h3 className="font-display text-2xl font-medium text-[var(--text-primary)]">
+                        {dev.name}
+                      </h3>
+                      <p className="text-sm text-[var(--text-secondary)] mt-2 line-clamp-2">
+                        {dev.description}
+                      </p>
                     </div>
-                  )}
-                  <div className="p-6">
-                    <div className="text-xs text-[var(--text-secondary)] mb-2">
-                      {dev.stage}
-                      {dev.deliveryForecast ? ` · Previsão ${dev.deliveryForecast}` : ''}
-                    </div>
-                    <h3 className="font-display text-2xl font-medium text-[var(--text-primary)]">
-                      {dev.name}
-                    </h3>
-                    <p className="text-sm text-[var(--text-secondary)] mt-2 line-clamp-2">
-                      {dev.description}
-                    </p>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
+
+            {launchProperties.length > 0 && (
+              <div
+                className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7 ${
+                  publishedDevelopments.length > 0 ? 'mt-8' : ''
+                }`}
+              >
+                {launchProperties.map((property) => (
+                  <PropertyCard
+                    key={property.id}
+                    property={property}
+                    onOpen={(slug) => onNavigate(`/imovel/${slug}`)}
+                    onOpenTour={onOpenTour}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -613,37 +851,14 @@ export function HomePage({
       <section className="reveal-section max-w-[1360px] mx-auto px-6 py-20">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
           <div className="lg:col-span-5">
-            {config.brokerPhotoUrl ? (
+            <div className="flex items-center justify-center">
               <img
-                src={config.brokerPhotoUrl}
+                src={config.brokerPhotoUrl?.trim() || INITIAL_TENANT_CONFIG.brokerPhotoUrl}
                 alt={config.commercialTitle}
                 referrerPolicy="no-referrer"
-                className="curtain-reveal w-full h-full min-h-[360px] object-cover"
+                className="curtain-reveal w-full max-w-[440px] h-auto max-h-[580px] object-contain mx-auto block"
               />
-            ) : (
-              <div className="py-8 flex flex-col justify-center space-y-5">
-                <BrandLogo
-                  brokerName={config.brokerName}
-                  commercialSubtitle={config.tagline || 'Corretor de Imóveis oficial'}
-                  logoUrl={config.logoUrl}
-                  variant="showcase"
-                />
-                <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-secondary)]">
-                  {config.creci && <span className="tabular-nums">CRECI {config.creci}</span>}
-                  {config.instagramUrl && (
-                    <a
-                      href={config.instagramUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 font-medium text-[var(--accent-color)] hover:underline"
-                    >
-                      <Instagram className="w-4 h-4" />
-                      {config.instagramHandle || '@ribeiro.corretorimoveis'}
-                    </a>
-                  )}
-                </div>
-              </div>
-            )}
+            </div>
           </div>
 
           <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
