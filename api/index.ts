@@ -961,6 +961,8 @@ export function createApiApp() {
       const buf = Buffer.from(await new Response(result.stream).arrayBuffer());
       res.setHeader('Content-Type', result.blob.contentType || 'image/jpeg');
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.send(buf);
     } catch {
       res.status(404).send('Not found');
@@ -978,6 +980,8 @@ export function createApiApp() {
       res.status(404).send('Not found');
       return;
     }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.sendFile(resolved);
   });
 

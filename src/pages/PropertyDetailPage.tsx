@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Film,
   Maximize2,
@@ -9,6 +11,7 @@ import {
 import { useTenant } from '../context/TenantContext';
 import { LeadForm } from '../components/LeadForm';
 import { formatPropertyPrice } from '../components/PropertyCard';
+import { isDefaultStockPropertyImage } from '../lib/seedData';
 import type { Property } from '../types/domain';
 
 interface PropertyDetailPageProps {
@@ -29,6 +32,37 @@ export function PropertyDetailPage({
   const property = visibleList.find((p) => p.slug === slug);
   const [activePhoto, setActivePhoto] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const touchStartXRef = useRef<number | null>(null);
+
+  const gallery = useMemo(() => {
+    if (!property) return [];
+    const raw = [property.coverImage, ...(property.gallery || [])]
+      .filter(
+        (u): u is string =>
+          typeof u === 'string' && u.trim().length > 0 && !isDefaultStockPropertyImage(u)
+      )
+      .map((u) => u.trim());
+    return Array.from(new Set(raw));
+  }, [property]);
+
+  useEffect(() => {
+    setActivePhoto(0);
+  }, [property?.id, gallery.length]);
+
+  useEffect(() => {
+    if (!lightboxOpen || gallery.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxOpen(false);
+      if (e.key === 'ArrowRight') {
+        setActivePhoto((prev) => (prev + 1) % gallery.length);
+      }
+      if (e.key === 'ArrowLeft') {
+        setActivePhoto((prev) => (prev - 1 + gallery.length) % gallery.length);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxOpen, gallery.length]);
 
   useEffect(() => {
     if (!property) return;
@@ -83,8 +117,19 @@ export function PropertyDetailPage({
     );
   }
 
-  const gallery =
-    property.gallery.length > 0 ? property.gallery : [property.coverImage];
+  const safePhotoIndex = gallery.length > 0 ? activePhoto % gallery.length : 0;
+  const activePhotoUrl = gallery[safePhotoIndex] || '';
+  const hasMultiplePhotos = gallery.length > 1;
+
+  const goPrevPhoto = () => {
+    if (!hasMultiplePhotos) return;
+    setActivePhoto((prev) => (prev - 1 + gallery.length) % gallery.length);
+  };
+
+  const goNextPhoto = () => {
+    if (!hasMultiplePhotos) return;
+    setActivePhoto((prev) => (prev + 1) % gallery.length);
+  };
 
   return (
     <div className="max-w-[1360px] mx-auto px-6 py-10">
@@ -123,14 +168,14 @@ export function PropertyDetailPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {property.virtualTourEnabled && (
+          {(property.virtualTourEnabled ?? true) && (
             <button
               type="button"
               onClick={() => onOpenTour(property)}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[var(--text-primary)] text-[var(--bg-canvas)] hover:opacity-90 transition-opacity whitespace-nowrap"
             >
               <Compass className="w-4 h-4" />
-              Visita Virtual 3D / 360°
+              Visita Virtual 360° & 3D
             </button>
           )}
           <button
@@ -144,47 +189,133 @@ export function PropertyDetailPage({
         </div>
       </div>
 
-      {/* Professional Gallery */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 mb-12">
-        <div className="lg:col-span-9 relative aspect-[16/9] bg-[var(--bg-subtle)] overflow-hidden group">
-          <img
-            src={gallery[activePhoto] || property.coverImage}
-            alt={property.title}
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
-          />
-          <button
-            type="button"
-            onClick={() => setLightboxOpen(true)}
-            aria-label="Ampliar fotografia"
-            className="absolute bottom-4 right-4 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-black/75 text-white hover:bg-black transition-colors"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-            Tela Cheia
-          </button>
+      {/* Full Interactive Gallery Carousel + All Thumbnails */}
+      <div className="space-y-4 mb-12">
+        <div
+          onTouchStart={(e) => {
+            touchStartXRef.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            if (!hasMultiplePhotos || touchStartXRef.current === null) return;
+            const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
+            const delta = endX - touchStartXRef.current;
+            touchStartXRef.current = null;
+            if (Math.abs(delta) > 40) {
+              if (delta < 0) goNextPhoto();
+              else goPrevPhoto();
+            }
+          }}
+          className="relative aspect-[16/9] max-h-[620px] w-full bg-[var(--bg-subtle)] overflow-hidden group select-none"
+        >
+          {activePhotoUrl ? (
+            <img
+              key={activePhotoUrl}
+              src={activePhotoUrl}
+              alt={`${property.title} — foto ${safePhotoIndex + 1}`}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-gradient-to-br from-[var(--bg-subtle)] to-[var(--bg-canvas)]">
+              <p className="font-display text-2xl text-[var(--text-primary)]">
+                {property.title}
+              </p>
+              <p className="text-xs text-[var(--text-secondary)] mt-2">
+                Adicione as fotos reais deste imóvel no Painel Administrativo.
+              </p>
+            </div>
+          )}
+
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/70 via-black/25 to-transparent" />
+
+          {hasMultiplePhotos && (
+            <>
+              <button
+                type="button"
+                onClick={goPrevPhoto}
+                aria-label="Foto anterior"
+                className="absolute left-4 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-white/90 text-[#141619] shadow-lg flex items-center justify-center hover:bg-[var(--accent-color)] hover:text-[var(--accent-contrast)] transition-colors"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={goNextPhoto}
+                aria-label="Próxima foto"
+                className="absolute right-4 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-white/90 text-[#141619] shadow-lg flex items-center justify-center hover:bg-[var(--accent-color)] hover:text-[var(--accent-contrast)] transition-colors"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+
+              <div className="absolute bottom-4 left-4 z-10 px-2.5 py-1 text-xs font-medium bg-black/70 text-white tabular-nums">
+                {safePhotoIndex + 1} / {gallery.length}
+              </div>
+
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 hidden sm:flex items-center gap-1.5 max-w-[60%] overflow-x-auto">
+                {gallery.map((url, idx) => (
+                  <button
+                    key={`${url}-dot-${idx}`}
+                    type="button"
+                    onClick={() => setActivePhoto(idx)}
+                    aria-label={`Ir para foto ${idx + 1}`}
+                    className={`h-2 rounded-full transition-all shrink-0 ${
+                      safePhotoIndex === idx
+                        ? 'w-6 bg-[var(--accent-color)]'
+                        : 'w-2 bg-white/60 hover:bg-white'
+                    }`}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+
+          <div className="absolute bottom-4 right-4 z-10 flex items-center gap-2">
+            {(property.virtualTourEnabled ?? true) && (
+              <button
+                type="button"
+                onClick={() => onOpenTour(property)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)] hover:opacity-95 transition-opacity"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                Tour 360°
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(true)}
+              aria-label="Ampliar fotografia"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-black/75 text-white hover:bg-black transition-colors"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              Tela Cheia
+            </button>
+          </div>
         </div>
 
-        <div className="lg:col-span-3 grid grid-cols-3 lg:grid-cols-1 gap-3">
-          {gallery.slice(0, 4).map((url, idx) => (
-            <button
-              key={`${url}-${idx}`}
-              type="button"
-              onClick={() => setActivePhoto(idx)}
-              className={`relative aspect-[16/10] overflow-hidden border transition-all ${
-                activePhoto === idx
-                  ? 'border-[var(--accent-color)] opacity-100'
-                  : 'border-[var(--border-hairline)] opacity-70 hover:opacity-100'
-              }`}
-            >
-              <img
-                src={url}
-                alt={`${property.title} - foto ${idx + 1}`}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            </button>
-          ))}
-        </div>
+        {/* All Photos Thumbnail Strip (no artificial 4-photo cutoff) */}
+        {hasMultiplePhotos && (
+          <div className="flex items-center gap-3 overflow-x-auto pb-1">
+            {gallery.map((url, idx) => (
+              <button
+                key={`${url}-thumb-${idx}`}
+                type="button"
+                onClick={() => setActivePhoto(idx)}
+                className={`relative w-28 sm:w-36 aspect-[16/10] shrink-0 overflow-hidden border-2 transition-all ${
+                  safePhotoIndex === idx
+                    ? 'border-[var(--accent-color)] opacity-100'
+                    : 'border-[var(--border-hairline)] opacity-65 hover:opacity-100'
+                }`}
+              >
+                <img
+                  src={url}
+                  alt={`${property.title} - foto ${idx + 1}`}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Main Content + Lead Sidebar */}
@@ -263,22 +394,74 @@ export function PropertyDetailPage({
         </div>
       </div>
 
-      {/* Fullscreen Lightbox */}
+      {/* Fullscreen Lightbox with Full Navigation */}
       {lightboxOpen && (
-        <div className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center p-6">
-          <button
-            type="button"
-            onClick={() => setLightboxOpen(false)}
-            className="absolute top-6 right-6 p-2 text-white border border-white/25 hover:bg-white hover:text-black transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+        <div className="fixed inset-0 z-50 bg-black/95 flex flex-col items-center justify-center p-4 sm:p-6">
+          <div className="absolute top-4 left-4 right-4 flex items-center justify-between text-white">
+            <span className="text-xs font-medium tabular-nums bg-white/10 px-3 py-1.5">
+              {safePhotoIndex + 1} / {gallery.length} · {property.title}
+            </span>
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(false)}
+              className="p-2 text-white border border-white/25 hover:bg-white hover:text-black transition-colors"
+              aria-label="Fechar tela cheia"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {hasMultiplePhotos && (
+            <>
+              <button
+                type="button"
+                onClick={goPrevPhoto}
+                aria-label="Foto anterior"
+                className="absolute left-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-full bg-white/90 text-[#141619] flex items-center justify-center hover:bg-[var(--accent-color)] hover:text-[var(--accent-contrast)] transition-colors"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+              <button
+                type="button"
+                onClick={goNextPhoto}
+                aria-label="Próxima foto"
+                className="absolute right-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-full bg-white/90 text-[#141619] flex items-center justify-center hover:bg-[var(--accent-color)] hover:text-[var(--accent-contrast)] transition-colors"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            </>
+          )}
+
           <img
-            src={gallery[activePhoto] || property.coverImage}
-            alt={property.title}
+            src={activePhotoUrl}
+            alt={`${property.title} — foto ${safePhotoIndex + 1}`}
             referrerPolicy="no-referrer"
-            className="max-w-full max-h-[88vh] object-contain"
+            className="max-w-full max-h-[78vh] object-contain select-none"
           />
+
+          {hasMultiplePhotos && (
+            <div className="mt-4 flex items-center gap-2 overflow-x-auto max-w-full px-2">
+              {gallery.map((url, idx) => (
+                <button
+                  key={`${url}-lb-${idx}`}
+                  type="button"
+                  onClick={() => setActivePhoto(idx)}
+                  className={`w-16 h-11 shrink-0 overflow-hidden border-2 transition-all ${
+                    safePhotoIndex === idx
+                      ? 'border-[var(--accent-color)] opacity-100'
+                      : 'border-white/25 opacity-55 hover:opacity-100'
+                  }`}
+                >
+                  <img
+                    src={url}
+                    alt={`Miniatura ${idx + 1}`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

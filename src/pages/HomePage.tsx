@@ -17,7 +17,7 @@ import {
 import { useTenant } from '../context/TenantContext';
 import { PropertyCard, formatPropertyPrice } from '../components/PropertyCard';
 import { LeadForm } from '../components/LeadForm';
-import { INITIAL_TENANT_CONFIG } from '../lib/seedData';
+import { INITIAL_TENANT_CONFIG, isDefaultStockPropertyImage } from '../lib/seedData';
 import type { Property, PropertyPurpose, PropertyType } from '../types/domain';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -37,7 +37,6 @@ interface HomePageProps {
 }
 
 const HERO_SLIDE_INTERVAL_MS = 5600;
-const FALLBACK_HERO_IMAGE = '/src/assets/images/hero_luxury_villa_1795883437882.jpg';
 
 export function HomePage({
   onNavigate,
@@ -71,19 +70,19 @@ export function HomePage({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Build deduplicated Hero slides prioritizing registered (non-template) published properties
+  // Build deduplicated Hero slides strictly from registered property photos (never stock images)
   const heroSlides = useMemo<HeroSlide[]>(() => {
     const customProps = publishedProperties.filter((p) => !p.isDemoTemplate);
+    const customHero = (config.heroMediaUrl || '').trim();
     const hasCustomHeroMedia =
-      Boolean(config.heroMediaUrl?.trim()) &&
-      config.heroMediaUrl.trim() !== FALLBACK_HERO_IMAGE &&
-      !failedSlideUrls[config.heroMediaUrl.trim()];
+      Boolean(customHero) &&
+      !isDefaultStockPropertyImage(customHero) &&
+      !failedSlideUrls[customHero];
 
     const seenUrls = new Set<string>();
     const slides: HeroSlide[] = [];
 
     if (customProps.length === 0 && hasCustomHeroMedia) {
-      const customHero = config.heroMediaUrl.trim();
       seenUrls.add(customHero);
       slides.push({
         url: customHero,
@@ -98,7 +97,8 @@ export function HomePage({
     for (const prop of sourceProps) {
       const location = [prop.neighborhood, prop.city].filter(Boolean).join(' · ');
       const candidates = [prop.coverImage, ...(prop.gallery || [])].filter(
-        (u): u is string => typeof u === 'string' && u.trim().length > 0
+        (u): u is string =>
+          typeof u === 'string' && u.trim().length > 0 && !isDefaultStockPropertyImage(u)
       );
 
       let addedForProp = 0;
@@ -118,13 +118,9 @@ export function HomePage({
       if (slides.length >= 16) break;
     }
 
-    if (slides.length === 0) {
-      const fallbackUrl =
-        config.heroMediaUrl && !failedSlideUrls[config.heroMediaUrl]
-          ? config.heroMediaUrl
-          : FALLBACK_HERO_IMAGE;
+    if (slides.length === 0 && hasCustomHeroMedia) {
       slides.push({
-        url: fallbackUrl,
+        url: customHero,
         title: config.commercialTitle,
         location: config.city || '',
         slug: '',
@@ -330,20 +326,18 @@ export function HomePage({
             ref={heroBgRef}
             className="absolute inset-0 w-full h-[112%] -top-[6%] will-change-transform bg-[#0b0d10]"
           >
-            <AnimatePresence mode="sync" initial={false}>
-              {currentHeroSlide && (
+            {currentHeroSlide ? (
+              <AnimatePresence mode="sync" initial={false}>
                 <motion.img
                   key={currentHeroSlide.url}
                   src={currentHeroSlide.url}
                   alt={currentHeroSlide.title || config.commercialTitle}
                   referrerPolicy="no-referrer"
                   onError={() => {
-                    if (currentHeroSlide.url !== FALLBACK_HERO_IMAGE) {
-                      setFailedSlideUrls((prev) => ({
-                        ...prev,
-                        [currentHeroSlide.url]: true,
-                      }));
-                    }
+                    setFailedSlideUrls((prev) => ({
+                      ...prev,
+                      [currentHeroSlide.url]: true,
+                    }));
                   }}
                   initial={
                     prefersReducedMotion
@@ -366,8 +360,13 @@ export function HomePage({
                   }}
                   className="absolute inset-0 w-full h-full object-cover will-change-transform"
                 />
-              )}
-            </AnimatePresence>
+              </AnimatePresence>
+            ) : (
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 bg-[radial-gradient(circle_at_70%_28%,rgba(199,163,107,0.16),rgba(11,13,16,0.96)_62%)]"
+              />
+            )}
           </div>
         )}
 
@@ -604,12 +603,26 @@ export function HomePage({
                 data-cursor="explore"
                 className="lg:col-span-7 aspect-[16/10] overflow-hidden bg-[var(--bg-subtle)] cursor-pointer group"
               >
-                <img
-                  src={filteredProperties[0].coverImage}
-                  alt={filteredProperties[0].title}
-                  referrerPolicy="no-referrer"
-                  className="curtain-reveal w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
-                />
+                {(() => {
+                  const spotlightPhoto = [
+                    filteredProperties[0].coverImage,
+                    ...(filteredProperties[0].gallery || []),
+                  ].find((u) => u && !isDefaultStockPropertyImage(u));
+                  return spotlightPhoto ? (
+                    <img
+                      src={spotlightPhoto}
+                      alt={filteredProperties[0].title}
+                      referrerPolicy="no-referrer"
+                      className="curtain-reveal w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center p-8 text-center bg-gradient-to-br from-[var(--bg-subtle)] to-[var(--bg-canvas)]">
+                      <span className="font-display text-2xl text-[var(--text-secondary)]">
+                        {filteredProperties[0].title}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="lg:col-span-5 flex flex-col justify-between py-2 space-y-6">
@@ -691,6 +704,22 @@ export function HomePage({
               />
             ))}
           </div>
+        ) : publishedProperties.length === 0 ? (
+          <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-12 text-center">
+            <h3 className="font-display text-2xl text-[var(--text-primary)] mb-2">
+              Portfólio em atualização
+            </h3>
+            <p className="text-sm text-[var(--text-secondary)] mb-6">
+              Os novos imóveis cadastrados e publicados pelo corretor aparecerão aqui com suas fotos oficiais.
+            </p>
+            <button
+              type="button"
+              onClick={() => scrollToSection('atendimento')}
+              className="px-5 py-2.5 text-xs font-medium bg-[var(--accent-color)] text-[var(--accent-contrast)]"
+            >
+              Solicitar Atendimento Personalizado
+            </button>
+          </div>
         ) : (
           <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-12 text-center">
             <h3 className="font-display text-2xl text-[var(--text-primary)] mb-2">
@@ -745,7 +774,7 @@ export function HomePage({
                     onClick={() => onNavigate('/empreendimentos')}
                     className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden cursor-pointer group"
                   >
-                    {dev.heroImage && (
+                    {dev.heroImage && !isDefaultStockPropertyImage(dev.heroImage) && (
                       <div className="aspect-[16/9] overflow-hidden">
                         <img
                           src={dev.heroImage}
@@ -823,14 +852,29 @@ export function HomePage({
               <div
                 onClick={() => onOpenTour(tourCandidate)}
                 data-cursor="tour"
-                className="relative aspect-[16/9] overflow-hidden border border-white/15 cursor-pointer group"
+                className="relative aspect-[16/9] overflow-hidden border border-white/15 cursor-pointer group bg-[#12151b]"
               >
-                <img
-                  src="/src/assets/images/panoramic_interior_360_1795883439978.jpg"
-                  alt="Tour Virtual 3D Arquitetônico"
-                  referrerPolicy="no-referrer"
-                  className="curtain-reveal w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-700"
-                />
+                {(() => {
+                  const tourPreviewUrl = [
+                    tourCandidate.coverImage,
+                    ...(tourCandidate.gallery || []),
+                  ].find((u) => u && !isDefaultStockPropertyImage(u));
+                  return tourPreviewUrl ? (
+                    <img
+                      src={tourPreviewUrl}
+                      alt={`Tour Virtual 3D — ${tourCandidate.title}`}
+                      referrerPolicy="no-referrer"
+                      className="curtain-reveal w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-700"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-[radial-gradient(circle_at_center,rgba(199,163,107,0.18),rgba(11,13,16,0.96)_70%)]">
+                      <Compass className="w-10 h-10 text-[#c7a36b] mb-3 opacity-85" />
+                      <span className="font-display text-2xl text-white">
+                        {tourCandidate.title}
+                      </span>
+                    </div>
+                  );
+                })()}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent flex items-end p-6">
                   <div className="flex items-center justify-between w-full">
                     <span className="text-sm font-medium text-white">

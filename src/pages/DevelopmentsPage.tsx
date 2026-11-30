@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { useTenant } from '../context/TenantContext';
 import { PropertyCard } from '../components/PropertyCard';
+import { isDefaultStockPropertyImage } from '../lib/seedData';
 import type { Property } from '../types/domain';
 
 export function DevelopmentsPage({
@@ -60,7 +61,7 @@ export function DevelopmentsPage({
                   key={dev.id}
                   className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden"
                 >
-                  {dev.heroImage && (
+                  {dev.heroImage && !isDefaultStockPropertyImage(dev.heroImage) && (
                     <div className="aspect-[16/9] overflow-hidden">
                       <img
                         src={dev.heroImage}

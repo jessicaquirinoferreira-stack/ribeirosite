@@ -41,6 +41,7 @@ import {
   INITIAL_PORTFOLIO_TEMPLATES,
   INITIAL_TENANT_CONFIG,
   INITIAL_TESTIMONIALS,
+  isDefaultStockPropertyImage,
 } from '../lib/seedData';
 import { applyThemeToDocument } from '../lib/themes';
 import type {
@@ -140,7 +141,9 @@ function sanitizeConfigForFirestore(
     logoUrl: clampStr(cfg.logoUrl, 2000),
     heroHeadline: clampStr(cfg.heroHeadline, 180),
     heroSubheadline: clampStr(cfg.heroSubheadline, 400),
-    heroMediaUrl: clampStr(cfg.heroMediaUrl, 2000),
+    heroMediaUrl: isDefaultStockPropertyImage(cfg.heroMediaUrl)
+      ? ''
+      : clampStr(cfg.heroMediaUrl, 2000),
     heroMediaType: cfg.heroMediaType === 'video' ? ('video' as const) : ('image' as const),
     themePreset: validPresets.has(cfg.themePreset)
       ? cfg.themePreset
@@ -311,7 +314,9 @@ function normalizeConfig(
     logoUrl: src.logoUrl ?? '',
     heroHeadline: src.heroHeadline ?? INITIAL_TENANT_CONFIG.heroHeadline,
     heroSubheadline: src.heroSubheadline ?? INITIAL_TENANT_CONFIG.heroSubheadline,
-    heroMediaUrl: src.heroMediaUrl || INITIAL_TENANT_CONFIG.heroMediaUrl,
+    heroMediaUrl: isDefaultStockPropertyImage(src.heroMediaUrl || INITIAL_TENANT_CONFIG.heroMediaUrl)
+      ? ''
+      : src.heroMediaUrl || INITIAL_TENANT_CONFIG.heroMediaUrl,
     heroMediaType: src.heroMediaType === 'video' ? 'video' : 'image',
     themePreset: src.themePreset || INITIAL_TENANT_CONFIG.themePreset,
     accentColor: src.accentColor ?? '',
@@ -323,6 +328,60 @@ function normalizeConfig(
       : INITIAL_TENANT_CONFIG.differentials,
     createdAt: toIsoTimestamp(src.createdAt),
     updatedAt: toIsoTimestamp(src.updatedAt),
+  };
+}
+
+function cleanPropertyPhotos(prop: Property): Property {
+  const cleanGallery = Array.from(
+    new Set(
+      (Array.isArray(prop.gallery) ? prop.gallery : [])
+        .filter(
+          (u): u is string =>
+            typeof u === 'string' && u.trim().length > 0 && !isDefaultStockPropertyImage(u)
+        )
+        .map((u) => u.trim())
+    )
+  );
+  const rawCover = (prop.coverImage || '').trim();
+  const cleanCover =
+    rawCover && !isDefaultStockPropertyImage(rawCover) ? rawCover : cleanGallery[0] || '';
+  return {
+    ...prop,
+    coverImage: cleanCover,
+    gallery: cleanGallery,
+  };
+}
+
+function filterRealProperties(list: Property[]): Property[] {
+  return list
+    .filter((p) => !p.isDemoTemplate && !String(p.id || '').startsWith('modelo-'))
+    .map(cleanPropertyPhotos);
+}
+
+function cleanDevelopmentPhotos(dev: Development): Development {
+  const cleanGallery = Array.from(
+    new Set(
+      (Array.isArray(dev.gallery) ? dev.gallery : [])
+        .filter(
+          (u): u is string =>
+            typeof u === 'string' && u.trim().length > 0 && !isDefaultStockPropertyImage(u)
+        )
+        .map((u) => u.trim())
+    )
+  );
+  const rawHero = (dev.heroImage || '').trim();
+  return {
+    ...dev,
+    heroImage: rawHero && !isDefaultStockPropertyImage(rawHero) ? rawHero : cleanGallery[0] || '',
+    gallery: cleanGallery,
+  };
+}
+
+function cleanLandingPagePhotos(lp: LandingPage): LandingPage {
+  const rawHero = (lp.heroImage || '').trim();
+  return {
+    ...lp,
+    heroImage: rawHero && !isDefaultStockPropertyImage(rawHero) ? rawHero : '',
   };
 }
 
@@ -535,9 +594,15 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
                   setConfig(normalized);
                   setIsDark(Boolean(normalized.darkModeDefault));
                 }
-                if (Array.isArray(data.properties)) setProperties(data.properties);
-                if (Array.isArray(data.developments)) setDevelopments(data.developments);
-                if (Array.isArray(data.landingPages)) setLandingPages(data.landingPages);
+                if (Array.isArray(data.properties)) {
+                  setProperties(filterRealProperties(data.properties));
+                }
+                if (Array.isArray(data.developments)) {
+                  setDevelopments(data.developments.map(cleanDevelopmentPhotos));
+                }
+                if (Array.isArray(data.landingPages)) {
+                  setLandingPages(data.landingPages.map(cleanLandingPagePhotos));
+                }
                 if (Array.isArray(data.testimonials)) setTestimonials(data.testimonials);
                 if (Array.isArray(data.leads)) setLeads(data.leads);
               }
@@ -563,9 +628,15 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
                 setConfig(normalized);
                 setIsDark(Boolean(normalized.darkModeDefault));
               }
-              if (Array.isArray(pubData.properties)) setProperties(pubData.properties);
-              if (Array.isArray(pubData.developments)) setDevelopments(pubData.developments);
-              if (Array.isArray(pubData.landingPages)) setLandingPages(pubData.landingPages);
+              if (Array.isArray(pubData.properties)) {
+                setProperties(filterRealProperties(pubData.properties));
+              }
+              if (Array.isArray(pubData.developments)) {
+                setDevelopments(pubData.developments.map(cleanDevelopmentPhotos));
+              }
+              if (Array.isArray(pubData.landingPages)) {
+                setLandingPages(pubData.landingPages.map(cleanLandingPagePhotos));
+              }
               if (Array.isArray(pubData.testimonials)) setTestimonials(pubData.testimonials);
             }
           } else if (
@@ -650,15 +721,17 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
         if (!shouldAcceptFirestoreSnapshot()) return;
         if (!snap.empty || firestoreTenantExistsRef.current) {
           setProperties(
-            snap.docs.map((d) => {
-              const raw = d.data() as Record<string, unknown>;
-              return {
-                ...(raw as unknown as Property),
-                id: d.id,
-                createdAt: toIsoTimestamp(raw.createdAt),
-                updatedAt: toIsoTimestamp(raw.updatedAt),
-              };
-            })
+            filterRealProperties(
+              snap.docs.map((d) => {
+                const raw = d.data() as Record<string, unknown>;
+                return {
+                  ...(raw as unknown as Property),
+                  id: d.id,
+                  createdAt: toIsoTimestamp(raw.createdAt),
+                  updatedAt: toIsoTimestamp(raw.updatedAt),
+                };
+              })
+            )
           );
         }
       },
@@ -682,12 +755,12 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
           setDevelopments(
             snap.docs.map((d) => {
               const raw = d.data() as Record<string, unknown>;
-              return {
+              return cleanDevelopmentPhotos({
                 ...(raw as unknown as Development),
                 id: d.id,
                 createdAt: toIsoTimestamp(raw.createdAt),
                 updatedAt: toIsoTimestamp(raw.updatedAt),
-              };
+              });
             })
           );
         }
@@ -710,12 +783,12 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
           setLandingPages(
             snap.docs.map((d) => {
               const raw = d.data() as Record<string, unknown>;
-              return {
+              return cleanLandingPagePhotos({
                 ...(raw as unknown as LandingPage),
                 id: d.id,
                 createdAt: toIsoTimestamp(raw.createdAt),
                 updatedAt: toIsoTimestamp(raw.updatedAt),
-              };
+              });
             })
           );
         }
@@ -1328,14 +1401,14 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       const prevList = latestStateRef.current.properties;
       const now = new Date().toISOString();
       const ownerUid = firebaseUser?.uid || prop.ownerUid || config.ownerUid;
-      const clean: Property = {
+      const clean: Property = cleanPropertyPhotos({
         ...prop,
         tenantId,
         ownerUid,
         slug: normalizeSlug(prop.slug || prop.title, 'imovel'),
         createdAt: prop.createdAt || now,
         updatedAt: now,
-      };
+      });
       const exists = prevList.some((p) => p.id === clean.id);
       const nextList = exists
         ? prevList.map((p) => (p.id === clean.id ? clean : p))
@@ -1415,14 +1488,14 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       const prevList = latestStateRef.current.developments;
       const now = new Date().toISOString();
       const ownerUid = firebaseUser?.uid || dev.ownerUid || config.ownerUid;
-      const clean: Development = {
+      const clean: Development = cleanDevelopmentPhotos({
         ...dev,
         tenantId,
         ownerUid,
         slug: normalizeSlug(dev.slug || dev.name, 'emp'),
         createdAt: dev.createdAt || now,
         updatedAt: now,
-      };
+      });
       const exists = prevList.some((d) => d.id === clean.id);
       const nextList = exists
         ? prevList.map((d) => (d.id === clean.id ? clean : d))
@@ -1501,14 +1574,14 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
       const prevList = latestStateRef.current.landingPages;
       const now = new Date().toISOString();
       const ownerUid = firebaseUser?.uid || lp.ownerUid || config.ownerUid;
-      const clean: LandingPage = {
+      const clean: LandingPage = cleanLandingPagePhotos({
         ...lp,
         tenantId,
         ownerUid,
         slug: normalizeSlug(lp.slug || lp.title, 'lp'),
         createdAt: lp.createdAt || now,
         updatedAt: now,
-      };
+      });
       const exists = prevList.some((l) => l.id === clean.id);
       const nextList = exists
         ? prevList.map((l) => (l.id === clean.id ? clean : l))
@@ -1943,27 +2016,31 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
         { ...b.config, updatedAt: new Date().toISOString() },
         nextTid
       );
-      const nextProperties: Property[] = (Array.isArray(b.properties) ? b.properties : []).map(
-        (p: Property) => ({
+      const nextProperties: Property[] = filterRealProperties(
+        (Array.isArray(b.properties) ? b.properties : []).map((p: Property) => ({
           ...p,
           tenantId: nextTid,
           slug: normalizeSlug(p.slug || p.title, 'imovel'),
-        })
+        }))
       );
       const nextDevelopments: Development[] = (
         Array.isArray(b.developments) ? b.developments : []
-      ).map((d: Development) => ({
-        ...d,
-        tenantId: nextTid,
-        slug: normalizeSlug(d.slug || d.name, 'emp'),
-      }));
+      ).map((d: Development) =>
+        cleanDevelopmentPhotos({
+          ...d,
+          tenantId: nextTid,
+          slug: normalizeSlug(d.slug || d.name, 'emp'),
+        })
+      );
       const nextLandingPages: LandingPage[] = (
         Array.isArray(b.landingPages) ? b.landingPages : []
-      ).map((lp: LandingPage) => ({
-        ...lp,
-        tenantId: nextTid,
-        slug: normalizeSlug(lp.slug || lp.title, 'lp'),
-      }));
+      ).map((lp: LandingPage) =>
+        cleanLandingPagePhotos({
+          ...lp,
+          tenantId: nextTid,
+          slug: normalizeSlug(lp.slug || lp.title, 'lp'),
+        })
+      );
       const nextTestimonials: Testimonial[] = (
         Array.isArray(b.testimonials) ? b.testimonials : []
       ).map((t: Testimonial) => ({

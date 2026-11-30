@@ -1,15 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Compass,
   Layers,
+  Pause,
+  Play,
   Sparkles,
   X,
 } from 'lucide-react';
+import { isDefaultStockPropertyImage } from '../lib/seedData';
 import type { Property } from '../types/domain';
 
 interface VirtualTour3DProps {
@@ -27,19 +32,38 @@ const _vec3 = new THREE.Vector3();
 
 export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const scenes = property.gallery.length > 0 ? property.gallery : [property.coverImage];
+  const scenes = useMemo(() => {
+    const raw = [property.coverImage, ...(property.gallery || [])]
+      .filter(
+        (u): u is string =>
+          typeof u === 'string' && u.trim().length > 0 && !isDefaultStockPropertyImage(u)
+      )
+      .map((u) => u.trim());
+    return Array.from(new Set(raw));
+  }, [property.coverImage, property.gallery]);
+
   const [activeSceneIndex, setActiveSceneIndex] = useState(0);
   const [viewMode, setViewMode] = useState<'360' | 'maquete'>('360');
+  const [autoRotate, setAutoRotate] = useState(true);
+  const [corsFallbackActive, setCorsFallbackActive] = useState(false);
+  const [panOffsetPct, setPanOffsetPct] = useState(50);
+  const [draggingPan, setDraggingPan] = useState(false);
+  const dragStartRef = useRef<{ x: number; startPct: number } | null>(null);
+
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [narration, setNarration] = useState<TourNarrationItem[]>([]);
   const [narrationLoading, setNarrationLoading] = useState(false);
 
   const modeRef = useRef(viewMode);
+  const autoRotateRef = useRef(autoRotate);
   const sceneIndexRef = useRef(activeSceneIndex);
   const requestRenderRef = useRef<() => void>(() => {});
   const updateTextureRef = useRef<(url: string) => void>(() => {});
   const switchModeRef = useRef<(mode: '360' | 'maquete') => void>(() => {});
+
+  const safeSceneIndex = scenes.length > 0 ? activeSceneIndex % scenes.length : 0;
+  const activeSceneUrl = scenes[safeSceneIndex] || '';
 
   useEffect(() => {
     modeRef.current = viewMode;
@@ -47,10 +71,45 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
   }, [viewMode]);
 
   useEffect(() => {
-    sceneIndexRef.current = activeSceneIndex;
-    const url = scenes[activeSceneIndex] || property.coverImage;
-    if (url) updateTextureRef.current(url);
-  }, [activeSceneIndex, scenes, property.coverImage]);
+    autoRotateRef.current = autoRotate;
+    if (autoRotate) requestRenderRef.current();
+  }, [autoRotate]);
+
+  useEffect(() => {
+    sceneIndexRef.current = safeSceneIndex;
+    setCorsFallbackActive(false);
+    setPanOffsetPct(50);
+    if (activeSceneUrl) {
+      updateTextureRef.current(activeSceneUrl);
+    }
+  }, [safeSceneIndex, activeSceneUrl]);
+
+  // Smooth auto-pan when CORS fallback panoramic viewer is active
+  useEffect(() => {
+    if (!corsFallbackActive || viewMode !== '360' || !autoRotate || draggingPan) return;
+    let raf = 0;
+    let dir = 1;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min((now - last) / 1000, 0.1);
+      last = now;
+      setPanOffsetPct((prev) => {
+        const next = prev + dir * dt * 6;
+        if (next >= 96) {
+          dir = -1;
+          return 96;
+        }
+        if (next <= 4) {
+          dir = 1;
+          return 4;
+        }
+        return next;
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [corsFallbackActive, viewMode, autoRotate, draggingPan]);
 
   useEffect(() => {
     let active = true;
@@ -62,7 +121,7 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             propertyTitle: property.title,
-            scenesCount: scenes.length,
+            scenesCount: Math.max(1, scenes.length),
             notes: property.shortDescription || property.description,
           }),
         });
@@ -143,6 +202,7 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
     controls.dampingFactor = 0.06;
     controls.enablePan = false;
     controls.rotateSpeed = -0.45;
+    controls.autoRotateSpeed = 0.7;
     controls.minDistance = 0.05;
     controls.maxDistance = 42;
 
@@ -216,53 +276,44 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
       metalness: 0.88,
     });
 
-    // 1. Ground plinth
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(22, 0.4, 16), darkSlateMat);
     plinth.position.y = -0.2;
     plinth.receiveShadow = true;
     maqueteGroup.add(plinth);
 
-    // 2. Main lower pavilion volume
     const lowerVolume = new THREE.Mesh(new THREE.BoxGeometry(12, 3.2, 7.5), concreteMat);
     lowerVolume.position.set(-1.5, 1.6, -1.2);
     lowerVolume.castShadow = true;
     lowerVolume.receiveShadow = true;
     maqueteGroup.add(lowerVolume);
 
-    // 3. Cantilevered upper floor volume
     const upperVolume = new THREE.Mesh(new THREE.BoxGeometry(13.5, 2.8, 6.2), concreteMat);
     upperVolume.position.set(0.5, 4.6, -1.0);
     upperVolume.castShadow = true;
     upperVolume.receiveShadow = true;
     maqueteGroup.add(upperVolume);
 
-    // 4. Glazed living facade
     const glassFacade = new THREE.Mesh(new THREE.BoxGeometry(9.2, 2.9, 0.2), glassMat);
     glassFacade.position.set(-1.0, 1.65, 2.55);
     maqueteGroup.add(glassFacade);
 
-    // 5. Upper terrace glass balustrade
     const upperGlass = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.4, 0.2), glassMat);
     upperGlass.position.set(0.5, 4.6, 2.15);
     maqueteGroup.add(upperGlass);
 
-    // 6. Timber pergola deck
     const deck = new THREE.Mesh(new THREE.BoxGeometry(14, 0.18, 4.5), timberMat);
     deck.position.set(0, 0.09, 4.4);
     deck.receiveShadow = true;
     maqueteGroup.add(deck);
 
-    // 7. Infinity pool water plane
     const pool = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.12, 3.4), waterMat);
     pool.position.set(1.2, 0.16, 4.8);
     maqueteGroup.add(pool);
 
-    // 8. Architectural bronze mullions
     const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.18, 6.0, 0.24), bronzeMat);
     mullion.position.set(3.2, 3.0, 2.58);
     maqueteGroup.add(mullion);
 
-    // Contact shadow plane
     const contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(36, 36),
       new THREE.MeshBasicMaterial({ color: 0x050608, transparent: true, opacity: 0.55 })
@@ -274,13 +325,20 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
     scene.add(maqueteGroup);
 
     const textureLoader = new THREE.TextureLoader();
+    textureLoader.setCrossOrigin('anonymous');
     let activeTexture: THREE.Texture | null = null;
+    let loadSeq = 0;
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
     function loadSceneTexture(url: string) {
+      const seq = ++loadSeq;
       textureLoader.load(
         url,
         (tex) => {
+          if (seq !== loadSeq) {
+            tex.dispose();
+            return;
+          }
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.anisotropy = maxAniso;
           tex.wrapS = THREE.RepeatWrapping;
@@ -289,17 +347,23 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
           activeTexture = tex;
           panoMat.map = tex;
           panoMat.needsUpdate = true;
+          setCorsFallbackActive(false);
           requestRender();
         },
         undefined,
         () => {
+          if (seq !== loadSeq) return;
+          // External CDN without CORS headers: activate panoramic drag fallback cleanly
+          setCorsFallbackActive(true);
           requestRender();
         }
       );
     }
 
     updateTextureRef.current = loadSceneTexture;
-    loadSceneTexture(scenes[0] || property.coverImage);
+    if (scenes[0]) {
+      loadSceneTexture(scenes[0]);
+    }
 
     let targetCamPos = new THREE.Vector3(0, 0, 0.1);
     let transitioning = false;
@@ -360,6 +424,10 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
       frameId = requestAnimationFrame(() => {
         renderDirty = false;
         const delta = Math.min(clock.getDelta(), 0.1);
+        const shouldAutoSpin =
+          autoRotateRef.current && modeRef.current === '360' && !isSoftwareGl;
+        controls.autoRotate = shouldAutoSpin;
+
         if (transitioning) {
           camera.position.x = THREE.MathUtils.damp(camera.position.x, targetCamPos.x, 6, delta);
           camera.position.y = THREE.MathUtils.damp(camera.position.y, targetCamPos.y, 6, delta);
@@ -370,6 +438,9 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
           } else {
             renderDirty = true;
           }
+        }
+        if (shouldAutoSpin) {
+          renderDirty = true;
         }
         controls.update();
         renderer.render(scene, camera);
@@ -436,7 +507,18 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
     };
   }, []);
 
-  const currentNarration = narration[activeSceneIndex % Math.max(1, narration.length)];
+  const currentNarration = narration[safeSceneIndex % Math.max(1, narration.length)];
+  const hasMultipleScenes = scenes.length > 1;
+
+  const goPrevScene = () => {
+    if (!hasMultipleScenes) return;
+    setActiveSceneIndex((prev) => (prev - 1 + scenes.length) % scenes.length);
+  };
+
+  const goNextScene = () => {
+    if (!hasMultipleScenes) return;
+    setActiveSceneIndex((prev) => (prev + 1) % scenes.length);
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-[#0b0d10] text-white flex flex-col">
@@ -445,6 +527,9 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
         <div className="pointer-events-auto">
           <p className="text-xs tracking-wider text-white/70">
             Visita Virtual Interativa · {viewMode === '360' ? 'Ambiente 360°' : 'Maquete Espacial 3D'}
+            {viewMode === '360' && scenes.length > 0
+              ? ` · Foto ${safeSceneIndex + 1} de ${scenes.length}`
+              : ''}
           </p>
           <h2 className="font-display text-xl sm:text-2xl font-medium text-white">
             {property.title}
@@ -460,9 +545,101 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
         </button>
       </div>
 
-      {/* Unobstructed 3D Viewport */}
-      <div className="relative flex-1 w-full h-full">
+      {/* Unobstructed 3D / 360° Viewport */}
+      <div className="relative flex-1 w-full h-full overflow-hidden">
         <div ref={mountRef} className="w-full h-full" />
+
+        {/* CORS-safe interactive panoramic 360 drag fallback for external photo links */}
+        {viewMode === '360' && corsFallbackActive && activeSceneUrl && (
+          <div
+            onMouseDown={(e) => {
+              setDraggingPan(true);
+              dragStartRef.current = { x: e.clientX, startPct: panOffsetPct };
+            }}
+            onMouseMove={(e) => {
+              if (!draggingPan || !dragStartRef.current) return;
+              const dx = e.clientX - dragStartRef.current.x;
+              const next = Math.min(
+                100,
+                Math.max(0, dragStartRef.current.startPct - dx * 0.14)
+              );
+              setPanOffsetPct(next);
+            }}
+            onMouseUp={() => {
+              setDraggingPan(false);
+              dragStartRef.current = null;
+            }}
+            onMouseLeave={() => {
+              setDraggingPan(false);
+              dragStartRef.current = null;
+            }}
+            onTouchStart={(e) => {
+              const x = e.touches[0]?.clientX ?? 0;
+              setDraggingPan(true);
+              dragStartRef.current = { x, startPct: panOffsetPct };
+            }}
+            onTouchMove={(e) => {
+              if (!draggingPan || !dragStartRef.current) return;
+              const x = e.touches[0]?.clientX ?? dragStartRef.current.x;
+              const dx = x - dragStartRef.current.x;
+              const next = Math.min(
+                100,
+                Math.max(0, dragStartRef.current.startPct - dx * 0.18)
+              );
+              setPanOffsetPct(next);
+            }}
+            onTouchEnd={() => {
+              setDraggingPan(false);
+              dragStartRef.current = null;
+            }}
+            className="absolute inset-0 z-10 overflow-hidden bg-[#0b0d10] cursor-grab active:cursor-grabbing select-none"
+          >
+            <img
+              src={activeSceneUrl}
+              alt={`${property.title} — Panorama 360°`}
+              referrerPolicy="no-referrer"
+              draggable={false}
+              style={{
+                objectPosition: `${panOffsetPct}% 50%`,
+              }}
+              className="w-full h-full object-cover scale-[1.15] transition-[object-position] duration-75"
+            />
+            <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 px-3 py-1 bg-black/65 border border-white/15 text-[11px] text-white/85">
+              Arraste horizontalmente para explorar o ambiente em 360°
+            </div>
+          </div>
+        )}
+
+        {viewMode === '360' && hasMultipleScenes && (
+          <>
+            <button
+              type="button"
+              onClick={goPrevScene}
+              aria-label="Ambiente anterior"
+              className="absolute left-4 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center hover:bg-[#c7a36b] hover:text-[#0b0d10] transition-colors"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={goNextScene}
+              aria-label="Próximo ambiente"
+              className="absolute right-4 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center hover:bg-[#c7a36b] hover:text-[#0b0d10] transition-colors"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </>
+        )}
+
+        {viewMode === '360' && scenes.length === 0 && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#0b0d10]/90 px-6 text-center">
+            <Compass className="w-8 h-8 text-[#c7a36b] mb-3 opacity-80" />
+            <p className="font-display text-2xl text-white">{property.title}</p>
+            <p className="text-xs text-white/70 mt-2 max-w-md">
+              Adicione fotos reais do imóvel no Painel Administrativo para explorar a vista panorâmica 360° ou alterne para Maquete Espacial 3D abaixo.
+            </p>
+          </div>
+        )}
 
         {contextLost && (
           <div className="absolute inset-0 flex items-center justify-center bg-[#0b0d10]/90 z-20">
@@ -474,7 +651,7 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
       </div>
 
       {/* Collapsible Unified Bottom Control Dock */}
-      <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 w-[min(920px,94vw)] flex flex-col items-center">
+      <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 w-[min(940px,94vw)] flex flex-col items-center">
         <button
           type="button"
           onClick={() => setDockCollapsed((v) => !v)}
@@ -515,49 +692,77 @@ export function VirtualTour3D({ property, onClose }: VirtualTour3DProps) {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              {/* View Mode Switcher */}
-              <div className="flex items-center gap-1.5 bg-[#0b0d10] p-1 border border-white/10">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('360')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                    viewMode === '360'
-                      ? 'bg-white text-[#141619]'
-                      : 'text-white/75 hover:text-white'
-                  }`}
-                >
-                  <Compass className="w-3.5 h-3.5" />
-                  Panorâmica 360°
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('maquete')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                    viewMode === 'maquete'
-                      ? 'bg-white text-[#141619]'
-                      : 'text-white/75 hover:text-white'
-                  }`}
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  Maquete Espacial 3D
-                </button>
+              {/* View Mode Switcher + Auto Rotate */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 bg-[#0b0d10] p-1 border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('360')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      viewMode === '360'
+                        ? 'bg-white text-[#141619]'
+                        : 'text-white/75 hover:text-white'
+                    }`}
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    Panorâmica 360°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('maquete')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      viewMode === 'maquete'
+                        ? 'bg-white text-[#141619]'
+                        : 'text-white/75 hover:text-white'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    Maquete Espacial 3D
+                  </button>
+                </div>
+
+                {viewMode === '360' && (
+                  <button
+                    type="button"
+                    onClick={() => setAutoRotate((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-white/15 text-white/85 hover:border-[#c7a36b] transition-colors whitespace-nowrap"
+                  >
+                    {autoRotate ? (
+                      <>
+                        <Pause className="w-3.5 h-3.5 text-[#c7a36b]" />
+                        Pausar Giro 360°
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5 text-[#c7a36b]" />
+                        Girar 360°
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
 
-              {/* Scene Selector */}
-              {viewMode === '360' && (
-                <div className="flex items-center gap-2 overflow-x-auto">
+              {/* Thumbnail & Scene Selector across ALL photos */}
+              {viewMode === '360' && scenes.length > 0 && (
+                <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-0.5">
                   {scenes.map((url, idx) => (
                     <button
                       key={`${url}-${idx}`}
                       type="button"
                       onClick={() => setActiveSceneIndex(idx)}
-                      className={`px-3 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                        activeSceneIndex === idx
+                      className={`inline-flex items-center gap-2 pr-2.5 pl-1 py-1 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                        safeSceneIndex === idx
                           ? 'border-[#c7a36b] bg-[#c7a36b] text-[#0b0d10]'
                           : 'border-white/15 text-white/80 hover:border-white/40'
                       }`}
                     >
-                      Ambiente {idx + 1}
+                      <img
+                        src={url}
+                        alt={`Ambiente ${idx + 1}`}
+                        referrerPolicy="no-referrer"
+                        className="w-8 h-6 object-cover shrink-0"
+                      />
+                      <span>Foto {idx + 1}</span>
                     </button>
                   ))}
                 </div>

@@ -129,9 +129,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
   const [devName, setDevName] = useState('');
   const [devStage, setDevStage] = useState<Development['stage']>('Lançamento');
   const [devForecast, setDevForecast] = useState('');
-  const [devHeroImage, setDevHeroImage] = useState(
-    '/src/assets/images/penthouse_living_room_1795883438721.jpg'
-  );
+  const [devHeroImage, setDevHeroImage] = useState('');
   const [devDesc, setDevDesc] = useState('');
   const [devHighlightsInput, setDevHighlightsInput] = useState('');
   const [savingDev, setSavingDev] = useState(false);
@@ -142,9 +140,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
   const [lpHeadline, setLpHeadline] = useState('');
   const [lpSub, setLpSub] = useState('');
   const [lpCtaText, setLpCtaText] = useState('Solicitar Dossiê Exclusivo');
-  const [lpHeroImage, setLpHeroImage] = useState(
-    '/src/assets/images/hero_luxury_villa_1795883437882.jpg'
-  );
+  const [lpHeroImage, setLpHeroImage] = useState('');
   const [lpPropertyId, setLpPropertyId] = useState('');
   const [savingLp, setSavingLp] = useState(false);
 
@@ -216,7 +212,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     setDevName('');
     setDevStage('Lançamento');
     setDevForecast('');
-    setDevHeroImage('/src/assets/images/penthouse_living_room_1795883438721.jpg');
+    setDevHeroImage('');
     setDevDesc('');
     setDevHighlightsInput('');
   };
@@ -227,7 +223,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
     setLpHeadline('');
     setLpSub('');
     setLpCtaText('Solicitar Dossiê Exclusivo');
-    setLpHeroImage('/src/assets/images/hero_luxury_villa_1795883437882.jpg');
+    setLpHeroImage('');
     setLpPropertyId('');
   };
 
@@ -268,12 +264,17 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
         reader.readAsDataURL(file);
       });
 
-    // Videos or compact images under 2.4MB upload directly without re-encoding
-    if (!file.type.startsWith('image/') || file.size <= 2.4 * 1024 * 1024) {
+    const supportedDirectImages = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+    // Videos or compact standard images under 1.8MB upload directly without re-encoding
+    if (
+      !file.type.startsWith('image/') ||
+      (supportedDirectImages.has(file.type) && file.size <= 1.8 * 1024 * 1024)
+    ) {
       return { base64: await readRaw(), contentType: file.type };
     }
 
-    // Optimize high-resolution photos so JSON payload stays below Vercel Serverless 4.5MB limit
+    // Optimize high-resolution or alternate-format photos so JSON payload stays below Vercel Serverless 4.5MB limit
     try {
       const rawUrl = await readRaw();
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -290,9 +291,10 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
       const ctx = canvas.getContext('2d');
       if (!ctx) return { base64: rawUrl, contentType: file.type };
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const outType = file.type === 'image/png' ? 'image/webp' : file.type;
+      const outType =
+        file.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
       return {
-        base64: canvas.toDataURL(outType, 0.88),
+        base64: canvas.toDataURL(outType, 0.86),
         contentType: outType,
       };
     } catch {
@@ -750,9 +752,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                             stage: devStage,
                             deliveryForecast: devForecast.trim(),
                             description: devDesc.trim(),
-                            heroImage:
-                              devHeroImage.trim() ||
-                              '/src/assets/images/penthouse_living_room_1795883438721.jpg',
+                            heroImage: devHeroImage.trim(),
                             gallery: existing?.gallery || [],
                             highlights: devHighlightsInput
                               .split(',')
@@ -1018,9 +1018,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
                             headline: lpHeadline.trim(),
                             subheadline: lpSub.trim(),
                             ctaText: lpCtaText.trim() || 'Solicitar Dossiê Exclusivo',
-                            heroImage:
-                              lpHeroImage.trim() ||
-                              '/src/assets/images/hero_luxury_villa_1795883437882.jpg',
+                            heroImage: lpHeroImage.trim(),
                             propertyId: lpPropertyId || '',
                             published: existing ? existing.published : true,
                             createdAt: existing?.createdAt,

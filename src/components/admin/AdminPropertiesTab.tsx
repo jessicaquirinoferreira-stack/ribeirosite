@@ -12,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { formatPropertyPrice } from '../PropertyCard';
+import { isDefaultStockPropertyImage } from '../../lib/seedData';
 import type {
   Property,
   PropertyPurpose,
@@ -64,6 +65,9 @@ export function AdminPropertiesTab({
   const [statusFilter, setStatusFilter] = useState<'todos' | PropertyStatus>('todos');
   const [purposeFilter, setPurposeFilter] = useState<'todos' | PropertyPurpose>('todos');
   const [newPhotoUrl, setNewPhotoUrl] = useState('');
+  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(
+    null
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -105,8 +109,8 @@ export function AdminPropertiesTab({
       description: '',
       seoTitle: '',
       seoDescription: '',
-      coverImage: '/src/assets/images/hero_luxury_villa_1795883437882.jpg',
-      gallery: ['/src/assets/images/hero_luxury_villa_1795883437882.jpg'],
+      coverImage: '',
+      gallery: [],
       virtualTourEnabled: true,
       cinematicVideoUrl: '',
       aiAnalysisSummary: '',
@@ -176,11 +180,19 @@ export function AdminPropertiesTab({
       onNotify('Informe um título com pelo menos 3 caracteres.');
       return;
     }
-    const cleanGallery = (editing.gallery || []).filter(Boolean);
+    const cleanGallery = (editing.gallery || []).filter(
+      (u) => Boolean(u) && !isDefaultStockPropertyImage(u)
+    );
+    const rawCover = (editing.coverImage || '').trim();
     const cover =
-      (editing.coverImage || '').trim() ||
+      (rawCover && !isDefaultStockPropertyImage(rawCover) ? rawCover : '') ||
       cleanGallery[0] ||
-      '/src/assets/images/hero_luxury_villa_1795883437882.jpg';
+      '';
+    const nextGallery = cover
+      ? cleanGallery.includes(cover)
+        ? cleanGallery
+        : [cover, ...cleanGallery]
+      : cleanGallery;
 
     setSaving(true);
     try {
@@ -189,7 +201,7 @@ export function AdminPropertiesTab({
         title: editing.title.trim(),
         slug: slugify((editing.slug || '').trim() || editing.title),
         coverImage: cover,
-        gallery: cleanGallery.includes(cover) ? cleanGallery : [cover, ...cleanGallery],
+        gallery: nextGallery,
         isDemoTemplate: false,
       });
       setEditing(null);
@@ -492,27 +504,38 @@ export function AdminPropertiesTab({
 
               <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border border-[var(--border-hairline)] cursor-pointer hover:border-[var(--accent-color)]">
                 <Upload className="w-3.5 h-3.5" />
-                {uploadingImage ? 'Enviando...' : 'Upload de Fotografias'}
+                {uploadProgress
+                  ? `Enviando (${uploadProgress.current}/${uploadProgress.total})...`
+                  : uploadingImage
+                  ? 'Enviando...'
+                  : 'Upload de Fotografias'}
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/*"
                   multiple
                   className="hidden"
                   onChange={async (e) => {
                     const files = Array.from(e.target.files || []);
-                    for (const f of files) {
-                      await onUploadFile(f, (url) =>
-                        setEditing((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                coverImage: prev.coverImage || url,
-                                gallery: [...(prev.gallery || []), url],
-                              }
-                            : null
-                        )
+                    e.target.value = '';
+                    if (files.length === 0) return;
+                    for (let i = 0; i < files.length; i++) {
+                      setUploadProgress({ current: i + 1, total: files.length });
+                      await onUploadFile(files[i], (url) =>
+                        setEditing((prev) => {
+                          if (!prev) return null;
+                          const existing = prev.gallery || [];
+                          const nextGallery = existing.includes(url)
+                            ? existing
+                            : [...existing, url];
+                          return {
+                            ...prev,
+                            coverImage: prev.coverImage || url,
+                            gallery: nextGallery,
+                          };
+                        })
                       );
                     }
+                    setUploadProgress(null);
                   }}
                 />
               </label>
@@ -530,16 +553,20 @@ export function AdminPropertiesTab({
               <button
                 type="button"
                 onClick={() => {
-                  if (!newPhotoUrl.trim()) return;
-                  setEditing((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          coverImage: prev.coverImage || newPhotoUrl.trim(),
-                          gallery: [...(prev.gallery || []), newPhotoUrl.trim()],
-                        }
-                      : null
-                  );
+                  const cleanUrl = newPhotoUrl.trim();
+                  if (!cleanUrl) return;
+                  setEditing((prev) => {
+                    if (!prev) return null;
+                    const existing = prev.gallery || [];
+                    const nextGallery = existing.includes(cleanUrl)
+                      ? existing
+                      : [...existing, cleanUrl];
+                    return {
+                      ...prev,
+                      coverImage: prev.coverImage || cleanUrl,
+                      gallery: nextGallery,
+                    };
+                  });
                   setNewPhotoUrl('');
                 }}
                 className="px-3.5 py-1.5 text-xs border border-[var(--border-hairline)] hover:border-[var(--accent-color)]"
@@ -669,7 +696,7 @@ export function AdminPropertiesTab({
                   setEditing({ ...editing, virtualTourEnabled: e.target.checked })
                 }
               />
-              Habilitar Tour Virtual 3D
+              Habilitar Tour Virtual 360° & 3D
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -764,12 +791,18 @@ export function AdminPropertiesTab({
                 <tr key={prop.id} className="hover:bg-[var(--bg-canvas)]/55 transition-colors">
                   <td className="py-3.5 px-5">
                     <div className="flex items-center gap-3.5">
-                      <img
-                        src={prop.coverImage}
-                        alt={prop.title}
-                        referrerPolicy="no-referrer"
-                        className="w-16 h-11 object-cover border border-[var(--border-hairline)] shrink-0"
-                      />
+                      {prop.coverImage && !isDefaultStockPropertyImage(prop.coverImage) ? (
+                        <img
+                          src={prop.coverImage}
+                          alt={prop.title}
+                          referrerPolicy="no-referrer"
+                          className="w-16 h-11 object-cover border border-[var(--border-hairline)] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-16 h-11 border border-dashed border-[var(--border-hairline)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
+                          <ImageIcon className="w-4 h-4 opacity-60" />
+                        </div>
+                      )}
                       <div className="min-w-0">
                         <p className="font-medium text-sm text-[var(--text-primary)] truncate max-w-[280px]">
                           {prop.title}

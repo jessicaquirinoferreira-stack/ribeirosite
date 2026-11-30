@@ -5,6 +5,7 @@ interface CinematicIntroProps {
   brokerName: string;
   commercialSubtitle?: string;
   instagramHandle?: string;
+  backdropImageUrl?: string;
   onComplete: () => void;
 }
 
@@ -17,6 +18,7 @@ export function CinematicIntro({
   brokerName,
   commercialSubtitle = 'Corretor de Imóveis oficial',
   instagramHandle = '@ribeiro.corretorimoveis',
+  backdropImageUrl = '',
   onComplete,
 }: CinematicIntroProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -284,24 +286,26 @@ export function CinematicIntro({
         className="absolute inset-0 w-full h-full pointer-events-none"
       />
 
-      {/* Free-form feathered architectural dusk backdrop (no box or circle edges) */}
-      <div
-        aria-hidden="true"
-        className="intro-photo-layer absolute inset-0 pointer-events-none flex items-center justify-center"
-        style={{
-          WebkitMaskImage:
-            'radial-gradient(ellipse 68% 54% at 50% 42%, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.45) 48%, rgba(0,0,0,0) 78%)',
-          maskImage:
-            'radial-gradient(ellipse 68% 54% at 50% 42%, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.45) 48%, rgba(0,0,0,0) 78%)',
-        }}
-      >
-        <img
-          src="/src/assets/images/hero_luxury_villa_1795883437882.jpg"
-          alt=""
-          referrerPolicy="no-referrer"
-          className="w-full h-full object-cover brightness-[0.65] contrast-[1.15] saturate-[0.85]"
-        />
-      </div>
+      {/* Free-form feathered architectural dusk backdrop using real registered photo if available */}
+      {backdropImageUrl && (
+        <div
+          aria-hidden="true"
+          className="intro-photo-layer absolute inset-0 pointer-events-none flex items-center justify-center"
+          style={{
+            WebkitMaskImage:
+              'radial-gradient(ellipse 68% 54% at 50% 42%, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.45) 48%, rgba(0,0,0,0) 78%)',
+            maskImage:
+              'radial-gradient(ellipse 68% 54% at 50% 42%, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.45) 48%, rgba(0,0,0,0) 78%)',
+          }}
+        >
+          <img
+            src={backdropImageUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover brightness-[0.65] contrast-[1.15] saturate-[0.85]"
+          />
+        </div>
+      )}
 
       {/* Large free-form architectural residence stage + signature name writing */}
       <div className="intro-stage relative z-10 w-full max-w-[1160px] px-4 sm:px-8 flex flex-col items-center justify-center">

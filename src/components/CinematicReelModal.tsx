@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Film, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
+import { isDefaultStockPropertyImage } from '../lib/seedData';
 import type { CinematicStoryboardShot, Property } from '../types/domain';
 
 interface CinematicReelModalProps {
@@ -13,7 +14,13 @@ export function CinematicReelModal({
   storyboard,
   onClose,
 }: CinematicReelModalProps) {
-  const frames = property.gallery.length > 0 ? property.gallery : [property.coverImage];
+  const frames = [property.coverImage, ...(property.gallery || [])]
+    .filter(
+      (u): u is string =>
+        typeof u === 'string' && u.trim().length > 0 && !isDefaultStockPropertyImage(u)
+    )
+    .map((u) => u.trim())
+    .filter((u, idx, arr) => arr.indexOf(u) === idx);
   const [playing, setPlaying] = useState(true);
   const [frameIdx, setFrameIdx] = useState(0);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
@@ -30,11 +37,12 @@ export function CinematicReelModal({
   }));
 
   const shots = storyboard && storyboard.length > 0 ? storyboard : defaultShots;
-  const activeShot = shots[frameIdx % shots.length];
-  const activeImage = frames[frameIdx % frames.length];
+  const safeFrameCount = Math.max(1, frames.length);
+  const activeShot = shots[frameIdx % Math.max(1, shots.length)];
+  const activeImage = frames[frameIdx % safeFrameCount] || '';
 
   useEffect(() => {
-    if (!playing || property.cinematicVideoUrl) return;
+    if (!playing || property.cinematicVideoUrl || frames.length <= 1) return;
     const ms = (activeShot?.duracaoSegundos || 5) * 1000;
     const timer = window.setTimeout(() => {
       setFrameIdx((prev) => (prev + 1) % frames.length);
@@ -86,7 +94,7 @@ export function CinematicReelModal({
             autoPlay
             className="w-full h-full object-contain"
           />
-        ) : (
+        ) : activeImage ? (
           <>
             <img
               key={`${activeImage}-${frameIdx}`}
@@ -112,6 +120,13 @@ export function CinematicReelModal({
               </p>
             </div>
           </>
+        ) : (
+          <div className="text-center px-6">
+            <p className="font-display text-3xl text-white">{property.title}</p>
+            <p className="text-xs text-white/65 mt-2">
+              Adicione fotos do imóvel no Painel Administrativo para gerar a sequência cinematográfica.
+            </p>
+          </div>
         )}
       </div>
 

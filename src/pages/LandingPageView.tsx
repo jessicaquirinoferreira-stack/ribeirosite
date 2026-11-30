@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { useTenant } from '../context/TenantContext';
 import { LeadForm } from '../components/LeadForm';
+import { isDefaultStockPropertyImage } from '../lib/seedData';
 
 export function LandingPageView({
   slug,
@@ -42,15 +43,21 @@ export function LandingPageView({
     );
   }
 
+  const heroImg = [lp.heroImage, linkedProperty?.coverImage, config.heroMediaUrl].find(
+    (u) => u && !isDefaultStockPropertyImage(u)
+  );
+
   return (
     <div>
       <section className="relative min-h-[65vh] flex items-end bg-[#0b0d10] text-white overflow-hidden">
-        <img
-          src={lp.heroImage || config.heroMediaUrl}
-          alt={lp.headline}
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover"
-        />
+        {heroImg && (
+          <img
+            src={heroImg}
+            alt={lp.headline}
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover"
+          />
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/45 to-black/25" />
         <div className="relative z-10 max-w-[1360px] w-full mx-auto px-6 py-16">
           <button

@@ -25,12 +25,13 @@ import { AboutBrokerPage } from './pages/AboutBrokerPage';
 import { DevelopmentsPage } from './pages/DevelopmentsPage';
 import { LandingPageView } from './pages/LandingPageView';
 import { AdminPage } from './pages/AdminPage';
+import { isDefaultStockPropertyImage } from './lib/seedData';
 import type { Property } from './types/domain';
 
 gsap.registerPlugin(ScrollTrigger);
 
 function AppRouter() {
-  const { config } = useTenant();
+  const { config, publishedProperties } = useTenant();
   const [route, setRoute] = useState<string>(() => {
     return window.location.pathname || '/';
   });
@@ -153,6 +154,14 @@ function AppRouter() {
           brokerName={config.brokerName}
           commercialSubtitle={config.tagline || 'Corretor de Imóveis oficial'}
           instagramHandle={config.instagramHandle || '@ribeiro.corretorimoveis'}
+          backdropImageUrl={
+            publishedProperties
+              .flatMap((p) => [p.coverImage, ...(p.gallery || [])])
+              .find((u) => u && !isDefaultStockPropertyImage(u)) ||
+            (config.heroMediaUrl && !isDefaultStockPropertyImage(config.heroMediaUrl)
+              ? config.heroMediaUrl
+              : '')
+          }
           onComplete={() => setShowIntro(false)}
         />
       )}
